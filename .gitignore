@@ -1,0 +1,12 @@
+.planning-interview-state.json
+.coverage
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.venv/
+__pycache__/
+coverage.xml
+dist/
+frontend/dist/
+node_modules/
+private_installer.zip

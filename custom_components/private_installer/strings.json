@@ -1,0 +1,68 @@
+{
+  "title": "Private Installer",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add your first repository domain",
+        "description": "Configure a token for GitHub.com or a Forgejo server.",
+        "data": {
+          "provider": "Provider",
+          "base_url": "Forgejo base URL",
+          "token": "Access token"
+        }
+      },
+      "reconfigure": {
+        "title": "Replace access token",
+        "description": "Replace the token for {base_url}.",
+        "data": {
+          "token": "Access token"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to the provider",
+      "invalid_auth": "The provider rejected the token",
+      "invalid_url": "The provider URL is invalid"
+    },
+    "abort": {
+      "already_configured": "This domain is already configured"
+    }
+  },
+  "config_subentries": {
+    "credential": {
+      "title": "Repository domain",
+      "step": {
+        "user": {
+          "title": "Add repository domain",
+          "data": {
+            "provider": "Provider",
+            "base_url": "Forgejo base URL",
+            "token": "Access token"
+          }
+        },
+        "reconfigure": {
+          "title": "Replace access token",
+          "description": "Replace the token for {base_url}.",
+          "data": {
+            "token": "Access token"
+          }
+        }
+      },
+      "error": {
+        "cannot_connect": "Could not connect to the provider",
+        "invalid_auth": "The provider rejected the token",
+        "invalid_url": "The provider URL is invalid"
+      },
+      "abort": {
+        "already_configured": "This domain is already configured",
+        "reconfigure_successful": "The token was updated"
+      }
+    }
+  },
+  "issues": {
+    "credential_missing": {
+      "title": "Repository credential needs attention",
+      "description": "Packages from {base_url} cannot be checked or updated until that domain is configured again. Installed files were preserved."
+    }
+  }
+}

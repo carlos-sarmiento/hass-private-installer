@@ -1,0 +1,271 @@
+"""Package lifecycle manager tests."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import zipfile
+from dataclasses import dataclass
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from custom_components.private_installer.exceptions import StorageError, TargetCollisionError
+from custom_components.private_installer.manager import PrivateInstallerManager
+from custom_components.private_installer.models import Credential, ResolvedVersion
+from custom_components.private_installer.providers import RepositoryMetadata
+
+
+class FakeBus:
+    """Collect fired Home Assistant events."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict[str, Any]]] = []
+
+    def async_fire(self, event_type: str, data: dict[str, Any]) -> None:
+        """Record an event."""
+        self.events.append((event_type, data))
+
+
+class FakeHass:
+    """Execute executor jobs inline for deterministic filesystem tests."""
+
+    def __init__(self) -> None:
+        self.bus = FakeBus()
+
+    async def async_add_executor_job(self, target: Any, *args: Any) -> Any:
+        """Run the target synchronously."""
+        return target(*args)
+
+
+class FakeStore:
+    """In-memory package store with optional one-shot failure."""
+
+    def __init__(self) -> None:
+        self.packages: dict[str, Any] = {}
+        self.fail_next = False
+        self.saves = 0
+
+    async def async_save(self, _marker: str) -> None:
+        """Record persistence or fail once."""
+        self.saves += 1
+        if self.fail_next:
+            self.fail_next = False
+            raise RuntimeError("storage unavailable")
+
+
+class FakeFrontend:
+    """Record Lovelace resource mutations."""
+
+    def __init__(self) -> None:
+        self.resources: dict[str, str] = {}
+
+    async def async_set_resource(self, package_id: str, url: str) -> bool:
+        """Create or update a resource."""
+        self.resources[package_id] = url
+        return True
+
+    async def async_remove_resource(self, package_id: str) -> bool:
+        """Remove a resource."""
+        self.resources.pop(package_id, None)
+        return True
+
+
+@dataclass
+class FakeProvider:
+    """Serve an in-memory repository at a mutable version."""
+
+    archive: bytes
+    version: str = "v1.0.0"
+    hacs_manifest: bytes | None = None
+
+    async def repository(self, _ref: Any) -> RepositoryMetadata:
+        """Return repository metadata."""
+        return RepositoryMetadata(
+            private=True,
+            default_branch="main",
+            html_url="https://github.com/owner/project",
+        )
+
+    async def resolve_version(self, _ref: Any, _channel: str) -> ResolvedVersion:
+        """Return the mutable version."""
+        return ResolvedVersion(
+            ref=self.version,
+            display_version=self.version,
+            full_sha=None,
+            release_url="https://github.com/owner/project/releases/latest",
+            release_notes=f"Notes for {self.version}",
+        )
+
+    async def get_file(self, _ref: Any, _path: str, _version_ref: str) -> bytes | None:
+        """Return the optional HACS manifest."""
+        return self.hacs_manifest
+
+    async def download_source(self, _ref: Any, _version_ref: str) -> bytes:
+        """Return the source archive."""
+        return self.archive
+
+
+def source_zip(files: dict[str, str]) -> bytes:
+    """Build a Git provider-style source archive."""
+    stream = BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        for path, content in files.items():
+            archive.writestr(f"project-sha/{path}", content)
+    return stream.getvalue()
+
+
+def integration_zip(version: str, *, persistent_value: str | None = None) -> bytes:
+    """Build a valid custom integration source archive."""
+    files = {
+        "custom_components/demo/manifest.json": json.dumps(
+            {"domain": "demo", "name": "Demo", "version": version}
+        ),
+        "custom_components/demo/__init__.py": f'VERSION = "{version}"\n',
+    }
+    if persistent_value is not None:
+        files["custom_components/demo/data/upstream.txt"] = persistent_value
+    return source_zip(files)
+
+
+def plugin_zip(content: str) -> bytes:
+    """Build a valid frontend plugin source archive."""
+    return source_zip({"dist/project.js": content, "dist/project.css": "/* styles */"})
+
+
+def manager(tmp_path: Path) -> PrivateInstallerManager:
+    """Create a manager backed by a temporary Home Assistant config directory."""
+    instance = PrivateInstallerManager.__new__(PrivateInstallerManager)
+    instance.hass = FakeHass()  # type: ignore[assignment]
+    instance.session = None
+    instance.config_directory = tmp_path
+    instance.component_directory = tmp_path / "custom_components"
+    instance.plugin_directory = tmp_path / "www" / "private_installer"
+    instance.state_directory = tmp_path / ".storage" / "private_installer"
+    instance.work_directory = instance.state_directory / "work"
+    instance.journal_directory = instance.state_directory / "operations"
+    instance.component_directory.mkdir(parents=True)
+    instance.plugin_directory.mkdir(parents=True)
+    instance.store = FakeStore()  # type: ignore[assignment]
+    instance.frontend = FakeFrontend()  # type: ignore[assignment]
+    credential = Credential("credential-1", "github", "https://github.com", "token")
+    instance.credentials = {credential.base_url: credential}
+    instance._listeners = set()
+    instance._mutation_lock = asyncio.Lock()
+    instance.process_marker = "process-marker"
+    return instance
+
+
+async def test_integration_install_noop_update_update_and_remove(tmp_path: Path) -> None:
+    """Exercise the complete integration lifecycle and restart contract."""
+    installer = manager(tmp_path)
+    provider = FakeProvider(integration_zip("1.0.0"))
+
+    with patch("custom_components.private_installer.manager.create_provider", return_value=provider):
+        installed = await installer.async_install(
+            "https://github.com/owner/project", "integration", "release"
+        )
+        repeated = await installer.async_install(
+            "https://github.com/owner/project", "integration", "release"
+        )
+        no_update = await installer.async_update(installed.package_id)
+        provider.version = "v2.0.0"
+        provider.archive = integration_zip("2.0.0")
+        updated = await installer.async_update(installed.package_id)
+        removed = await installer.async_remove(installed.package_id)
+
+    target = tmp_path / "custom_components" / "demo"
+    assert installed.changed is True
+    assert installed.restart_required is True
+    assert repeated.changed is False
+    assert no_update.changed is False
+    assert updated.changed is True
+    assert removed.changed is True
+    assert removed.restart_required is True
+    assert not target.exists()
+    assert installer.store.packages == {}
+
+
+async def test_plugin_install_registers_versioned_resource(tmp_path: Path) -> None:
+    """Install all dist assets and register the JavaScript entry point."""
+    installer = manager(tmp_path)
+    provider = FakeProvider(plugin_zip("export const card = true;"))
+
+    with patch("custom_components.private_installer.manager.create_provider", return_value=provider):
+        result = await installer.async_install(
+            "https://github.com/owner/project", "plugin", "release"
+        )
+
+    target = tmp_path / "www" / "private_installer" / result.package_id
+    assert (target / "project.js").read_text() == "export const card = true;"
+    assert (target / "project.css").is_file()
+    assert result.resource_url == installer.frontend.resources[result.package_id]
+    assert result.resource_url.endswith("/project.js?version=v1.0.0")
+    assert result.restart_required is False
+
+
+async def test_unmanaged_integration_collision_is_preserved(tmp_path: Path) -> None:
+    """Refuse to overwrite an integration not owned by Private Installer."""
+    installer = manager(tmp_path)
+    target = tmp_path / "custom_components" / "demo"
+    target.mkdir()
+    sentinel = target / "user-file.txt"
+    sentinel.write_text("keep me")
+    provider = FakeProvider(integration_zip("1.0.0"))
+
+    with (
+        patch("custom_components.private_installer.manager.create_provider", return_value=provider),
+        pytest.raises(TargetCollisionError),
+    ):
+        await installer.async_install(
+            "https://github.com/owner/project", "integration", "release"
+        )
+
+    assert sentinel.read_text() == "keep me"
+    assert installer.store.packages == {}
+
+
+async def test_persistent_directory_survives_update(tmp_path: Path) -> None:
+    """Preserve the installed persistent directory instead of upstream content."""
+    installer = manager(tmp_path)
+    provider = FakeProvider(
+        integration_zip("1.0.0", persistent_value="upstream-v1"),
+        hacs_manifest=json.dumps(
+            {"name": "Demo", "persistent_directory": "data"}
+        ).encode(),
+    )
+
+    with patch("custom_components.private_installer.manager.create_provider", return_value=provider):
+        result = await installer.async_install(
+            "https://github.com/owner/project", "integration", "release"
+        )
+        data = tmp_path / "custom_components" / "demo" / "data"
+        (data / "local.txt").write_text("local state")
+        provider.version = "v2.0.0"
+        provider.archive = integration_zip("2.0.0", persistent_value="upstream-v2")
+        await installer.async_update(result.package_id)
+
+    assert (data / "local.txt").read_text() == "local state"
+    assert (data / "upstream.txt").read_text() == "upstream-v1"
+
+
+async def test_storage_failure_rolls_back_new_install(tmp_path: Path) -> None:
+    """Restore filesystem and metadata when persistence fails after the swap."""
+    installer = manager(tmp_path)
+    installer.store.fail_next = True
+    provider = FakeProvider(integration_zip("1.0.0"))
+
+    with (
+        patch("custom_components.private_installer.manager.create_provider", return_value=provider),
+        pytest.raises(StorageError),
+    ):
+        await installer.async_install(
+            "https://github.com/owner/project", "integration", "release"
+        )
+
+    assert not (tmp_path / "custom_components" / "demo").exists()
+    assert installer.store.packages == {}
+    assert list(installer.journal_directory.glob("*.json")) == []

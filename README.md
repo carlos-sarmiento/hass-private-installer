@@ -1,0 +1,182 @@
+# Private Installer
+
+Private Installer is a Home Assistant custom integration for installing and
+maintaining HACS-compatible custom integrations and frontend plugins from
+private GitHub repositories and arbitrary Forgejo servers.
+
+It deliberately is not a store. Give it a repository URL, package type, and
+channel; it installs the package and creates a manual update entity. An
+admin-only sidebar provides the same install, refresh, update, and remove
+operations as the services.
+
+## Compatibility
+
+| Component      | Supported value                  |
+| -------------- | -------------------------------- |
+| Home Assistant | 2026.8.x                         |
+| Providers      | GitHub and Forgejo               |
+| Transport      | Verified HTTPS                   |
+| Package types  | `integration` and `plugin`       |
+| Channels       | `release`, `main`, and `master`  |
+| Releases       | Latest stable release only       |
+| Authentication | One required token per base URL  |
+
+GitHub Enterprise, plain HTTP Forgejo servers, prereleases, arbitrary tags,
+and package discovery are not supported.
+
+## Install Private Installer
+
+1. Download `private_installer.zip` from the latest Forgejo release.
+2. Create `<config>/custom_components/private_installer` in the Home Assistant
+   configuration directory.
+3. Extract the ZIP contents directly into that directory. `manifest.json`
+   should be at
+   `<config>/custom_components/private_installer/manifest.json`.
+4. Restart Home Assistant.
+5. Open **Settings → Devices & services → Add integration**, search for
+   **Private Installer**, and add the first provider credential.
+
+Add more provider domains from the Private Installer integration's
+**Configure** menu. Each credential is a Home Assistant config subentry and is
+kept out of service responses, WebSocket responses, entity state, and logs.
+
+For GitHub, enter `https://github.com` and a personal access token that can read
+the intended repositories. For Forgejo, enter the server's complete HTTPS base
+URL, including any path prefix, and a token that can read the intended
+repositories.
+
+## Install a package
+
+Use the **Private Installer** sidebar, or call
+`private_installer.install` as an administrator:
+
+```yaml
+action: private_installer.install
+data:
+  repository_url: https://git.example.net/team/weather-card
+  package_type: plugin
+  channel: release
+  repository_path: ""
+response_variable: install_result
+```
+
+`repository_url` must be the canonical HTTPS repository URL and must match a
+configured provider base URL. `repository_path` supports a HACS package located
+in a repository subdirectory. It must be a safe repository-relative path.
+
+Every installed repository receives an `update` entity. Private Installer
+checks at startup and every six hours. Updates remain manual.
+
+## Services
+
+All services require a Home Assistant administrator. Mutation services are
+serialized, awaited, and can return structured response data.
+
+| Service                     | Required fields                        | Optional fields                         |
+| --------------------------- | -------------------------------------- | --------------------------------------- |
+| `private_installer.install` | `repository_url`, `package_type`       | `channel`, `repository_path`            |
+| `private_installer.update`  | `package_id`                           | None                                    |
+| `private_installer.remove`  | `package_id`                           | None                                    |
+| `private_installer.refresh` | None                                   | `package_id`                            |
+
+The install, update, and remove responses include the operation and package
+IDs, whether files changed, installed and latest versions, restart state, and
+the plugin resource URL when applicable. Refresh returns `refreshed` and
+`failed` counts.
+
+## Installation behavior
+
+Package type determines the target layout, reload behavior, and frontend
+resource handling.
+
+### Custom integrations
+
+Private Installer validates `manifest.json`, installs into
+`<config>/custom_components/<domain>`, and reports that a manual Home Assistant
+restart is required after install, update, or removal. It never overwrites an
+existing target that it does not own.
+
+### Frontend plugins
+
+Plugin files are installed under `<config>/www/private_installer/<package_id>`
+and served from `/private_installerfiles/<package_id>/...`. The route is
+unauthenticated, matching Home Assistant's normal `/local` and HACS frontend
+resource behavior. Do not place secrets in frontend bundles.
+
+In Lovelace storage mode, Private Installer creates and updates a module
+resource automatically. In YAML mode it leaves configuration untouched; use
+the `resource_url` returned by the service or shown in the sidebar in the
+dashboard resource configuration.
+
+### Updates and removal
+
+Release installs follow the provider's latest stable release tag. Branch
+installs follow the exact head SHA of `main` or `master`. File changes use a
+journaled directory swap and roll back if filesystem, resource, or metadata
+persistence fails. Startup recovery restores any operation interrupted by a
+Home Assistant or host failure.
+
+Removing a package removes only its managed files and, for a plugin, its owned
+Lovelace resource. Removing a custom integration still requires a Home
+Assistant restart.
+
+## Supported `hacs.json` fields
+
+`hacs.json` is optional. Its `name` field is also optional, but must be a
+non-empty string when present.
+
+| Field                  | Behavior                                                      |
+| ---------------------- | ------------------------------------------------------------- |
+| `name`                 | Display name                                                  |
+| `content_in_root`      | Treat repository root as integration contents                 |
+| `zip_release`          | Install an integration from the named release ZIP asset       |
+| `filename`             | Release ZIP name or exact frontend entry filename             |
+| `hide_default_branch`  | Reject `main` and `master` installs                           |
+| `homeassistant`        | Require at least the declared Home Assistant version          |
+| `persistent_directory` | Preserve a safe relative integration directory across updates |
+
+For normal integration source archives, exactly one directory must exist under
+`custom_components`, and its directory name must match the integration domain.
+For plugins, Private Installer searches `dist` and then the repository root
+using the explicit `filename` or standard HACS-style JavaScript names.
+
+## Failure and security model
+
+- Tokens are attached only to the configured API origin. Redirects to another
+  origin never receive the token.
+- Archives reject path traversal, links, special files, encrypted entries,
+  duplicate case-insensitive paths, excessive entry counts, and oversized
+  files or expansion.
+- Downloads are limited to 100 MiB, individual extracted files to 50 MiB, and
+  total extracted content to 300 MiB.
+- A missing or rejected credential preserves installed files, marks affected
+  packages unavailable, and creates a Home Assistant repair issue.
+- Release URLs for private repositories are omitted from entity and sidebar
+  state.
+- HACS can coexist with Private Installer, but both tools cannot own the same
+  installation target.
+
+Installing a custom repository executes its Python or JavaScript code with the
+same trust implications as any other Home Assistant custom component. Review
+the repository and its release process before installing it.
+
+## Development
+
+Python dependencies are managed with `uv`; frontend dependencies use npm.
+
+```bash
+uv sync --frozen --group dev --group homeassistant --no-install-project
+npm ci
+./scripts/ci-local.sh
+```
+
+The quality gate checks version consistency, Python lint and tests, TypeScript,
+frontend tests and build, the release ZIP, and Markdown formatting.
+
+The project uses calendar versions. Python and Home Assistant metadata use
+`YYYY.MM.DD[.N]`; npm uses `YYYY.M.D[-N]`; release tags use `vYYYY.MM.DD[.N]`.
+
+## License
+
+This repository is unlicensed. No permission is granted to copy, modify, or
+redistribute it unless the copyright holder provides permission.

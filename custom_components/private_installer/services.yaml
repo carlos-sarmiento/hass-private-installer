@@ -1,0 +1,64 @@
+install:
+  name: Install package
+  description: Installs a custom integration or frontend plugin from a configured Git repository.
+  fields:
+    repository_url:
+      name: Repository URL
+      description: Canonical HTTPS URL for a repository on a configured domain.
+      required: true
+      selector:
+        text:
+    package_type:
+      name: Package type
+      description: Explicitly selects a Home Assistant integration or frontend plugin.
+      required: true
+      selector:
+        select:
+          options:
+            - integration
+            - plugin
+    channel:
+      name: Channel
+      description: Latest stable release or the head of the selected branch.
+      default: release
+      selector:
+        select:
+          options:
+            - release
+            - main
+            - master
+    repository_path:
+      name: Repository path
+      description: Optional safe relative path containing the package within the repository.
+      default: ""
+      selector:
+        text:
+update:
+  name: Update package
+  description: Updates an installed package to the latest version on its configured channel.
+  fields:
+    package_id:
+      name: Package ID
+      description: Stable package identifier returned by install or shown in the sidebar.
+      required: true
+      selector:
+        text:
+remove:
+  name: Remove package
+  description: Removes the managed files and any owned Lovelace resource.
+  fields:
+    package_id:
+      name: Package ID
+      description: Stable package identifier returned by install or shown in the sidebar.
+      required: true
+      selector:
+        text:
+refresh:
+  name: Refresh packages
+  description: Checks one or every installed package for a newer release or branch head.
+  fields:
+    package_id:
+      name: Package ID
+      description: Optional package identifier; omit it to check every installed package.
+      selector:
+        text:
