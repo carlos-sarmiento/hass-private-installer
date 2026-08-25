@@ -9,10 +9,12 @@ from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
+from homeassistant.helpers import issue_registry as ir
 
+from custom_components.private_installer.const import DOMAIN, RESTART_ISSUE_ID
 from custom_components.private_installer.exceptions import StorageError, TargetCollisionError
 from custom_components.private_installer.manager import PrivateInstallerManager
 from custom_components.private_installer.models import Credential, ResolvedVersion
@@ -48,6 +50,7 @@ class FakeStore:
         self.packages: dict[str, Any] = {}
         self.fail_next = False
         self.saves = 0
+        self.process_marker: str | None = None
 
     async def async_save(self, _marker: str) -> None:
         """Record persistence or fail once."""
@@ -156,6 +159,7 @@ def manager(tmp_path: Path) -> PrivateInstallerManager:
     instance._listeners = set()
     instance._mutation_lock = asyncio.Lock()
     instance.process_marker = "process-marker"
+    instance._create_restart_issue = MagicMock()
     return instance
 
 
@@ -187,6 +191,7 @@ async def test_integration_install_noop_update_update_and_remove(tmp_path: Path)
     assert removed.restart_required is True
     assert not target.exists()
     assert installer.store.packages == {}
+    assert installer._create_restart_issue.call_count == 3
 
 
 async def test_plugin_install_registers_versioned_resource(tmp_path: Path) -> None:
@@ -205,6 +210,7 @@ async def test_plugin_install_registers_versioned_resource(tmp_path: Path) -> No
     assert result.resource_url == installer.frontend.resources[result.package_id]
     assert result.resource_url.endswith("/project.js?version=v1.0.0")
     assert result.restart_required is False
+    installer._create_restart_issue.assert_not_called()
 
 
 async def test_unmanaged_integration_collision_is_preserved(tmp_path: Path) -> None:
@@ -269,3 +275,42 @@ async def test_storage_failure_rolls_back_new_install(tmp_path: Path) -> None:
     assert not (tmp_path / "custom_components" / "demo").exists()
     assert installer.store.packages == {}
     assert list(installer.journal_directory.glob("*.json")) == []
+    installer._create_restart_issue.assert_not_called()
+
+
+def test_restart_issue_is_fixable_and_persistent(tmp_path: Path) -> None:
+    """Register the shared restart repair with the expected behavior."""
+    installer = manager(tmp_path)
+
+    with patch("custom_components.private_installer.manager.ir.async_create_issue") as create_issue:
+        PrivateInstallerManager._create_restart_issue(installer)
+
+    create_issue.assert_called_once_with(
+        installer.hass,
+        DOMAIN,
+        RESTART_ISSUE_ID,
+        is_fixable=True,
+        is_persistent=True,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="restart_required",
+    )
+
+
+def test_restart_state_only_clears_after_new_process(tmp_path: Path) -> None:
+    """Keep restart state through reloads and clear it after a process restart."""
+    installer = manager(tmp_path)
+    record = type("Record", (), {"restart_required": True, "status": "restart_required"})()
+    installer.store.packages["package"] = record
+
+    with patch("custom_components.private_installer.manager.ir.async_delete_issue") as delete_issue:
+        installer.store.process_marker = installer.process_marker
+        assert installer._clear_restart_state_after_restart() is False
+        assert record.restart_required is True
+        delete_issue.assert_not_called()
+
+        installer.store.process_marker = "previous-process"
+        assert installer._clear_restart_state_after_restart() is True
+
+    assert record.restart_required is False
+    assert record.status == "ready"
+    delete_issue.assert_called_once_with(installer.hass, DOMAIN, RESTART_ISSUE_ID)

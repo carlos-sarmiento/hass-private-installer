@@ -4,6 +4,7 @@ from datetime import timedelta
 from typing import Final
 
 DOMAIN: Final = "private_installer"
+RESTART_ISSUE_ID: Final = "restart_required"
 PLATFORMS: Final = ["update"]
 
 STORE_KEY: Final = f"{DOMAIN}.repositories"

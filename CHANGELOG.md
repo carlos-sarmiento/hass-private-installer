@@ -2,6 +2,15 @@
 
 All notable project changes are documented here.
 
+## 2026.08.24
+
+- Added a persistent, fixable Home Assistant repair issue after custom
+  integration installs, updates, and removals require a restart.
+- Added a confirmation flow that can restart Home Assistant directly from the
+  repair issue.
+- Clear pending restart state only after a real Home Assistant process restart,
+  while preserving it across config entry reloads.
+
 ## 2026.08.22
 
 - Added authenticated GitHub and Forgejo repository providers with strict

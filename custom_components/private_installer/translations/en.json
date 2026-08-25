@@ -63,6 +63,18 @@
     "credential_missing": {
       "title": "Repository credential needs attention",
       "description": "Packages from {base_url} cannot be checked or updated until that domain is configured again. Installed files were preserved."
+    },
+    "restart_required": {
+      "title": "Restart required for custom integration changes",
+      "description": "Home Assistant must restart to finish applying installed, updated, or removed custom integrations.",
+      "fix_flow": {
+        "step": {
+          "confirm_restart": {
+            "title": "Restart Home Assistant",
+            "description": "Restart Home Assistant now to finish applying the custom integration changes?"
+          }
+        }
+      }
     }
   }
 }

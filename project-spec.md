@@ -153,8 +153,8 @@ Stored target paths are checked again before removal or update.
 
 ## Distribution and verification
 
-- Python and integration versions use `2026.08.22`; npm uses `2026.8.22`; the
-  release tag is `v2026.08.22`.
+- Python and integration versions use `2026.08.24`; npm uses `2026.8.24`; the
+  release tag is `v2026.08.24`.
 - CI installs locked Python and npm dependencies, runs all checks, builds the
   frontend, and builds the release archive.
 - A version-file change on `main` or `master` creates a Forgejo release only

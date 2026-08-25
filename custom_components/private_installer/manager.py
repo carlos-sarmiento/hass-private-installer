@@ -31,6 +31,7 @@ from .const import (
     PACKAGE_PLUGIN,
     PLUGIN_DIRECTORY,
     PLUGIN_URL_PREFIX,
+    RESTART_ISSUE_ID,
     SUBENTRY_TYPE_CREDENTIAL,
     UPDATE_INTERVAL,
 )
@@ -119,11 +120,7 @@ class PrivateInstallerManager:
             else:
                 self.store.packages.pop(package_id, None)
 
-        if self.store.process_marker and self.store.process_marker != self.process_marker:
-            for record in self.store.packages.values():
-                record.restart_required = False
-                if record.status == "restart_required":
-                    record.status = "ready"
+        self._clear_restart_state_after_restart()
         self._load_credentials()
         self._reconcile_credentials()
         await self.store.async_save(self.process_marker)
@@ -352,6 +349,9 @@ class PrivateInstallerManager:
                             await self.frontend.async_remove_resource(package_id)
                     await self.store.async_save(self.process_marker)
                     raise
+
+                if package_type == PACKAGE_INTEGRATION:
+                    self._create_restart_issue()
 
                 self._progress(operation_id, package_id, operation, "complete", 100, "Operation complete")
                 self._notify("updated" if existing else "added", package_id)
@@ -583,6 +583,8 @@ class PrivateInstallerManager:
                 await self.store.async_save(self.process_marker)
                 raise
             restart = record.package_type == PACKAGE_INTEGRATION
+            if restart:
+                self._create_restart_issue()
             self._progress(operation_id, package_id, "remove", "complete", 100, "Package removed")
             self._notify("removed", package_id)
             return OperationResult(
@@ -676,3 +678,24 @@ class PrivateInstallerManager:
             translation_key="credential_missing",
             translation_placeholders={"base_url": base_url},
         )
+
+    def _create_restart_issue(self) -> None:
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            RESTART_ISSUE_ID,
+            is_fixable=True,
+            is_persistent=True,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="restart_required",
+        )
+
+    def _clear_restart_state_after_restart(self) -> bool:
+        if not self.store.process_marker or self.store.process_marker == self.process_marker:
+            return False
+        for record in self.store.packages.values():
+            record.restart_required = False
+            if record.status == "restart_required":
+                record.status = "ready"
+        ir.async_delete_issue(self.hass, DOMAIN, RESTART_ISSUE_ID)
+        return True
