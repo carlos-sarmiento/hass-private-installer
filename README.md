@@ -26,7 +26,8 @@ and package discovery are not supported.
 
 ## Install Private Installer
 
-1. Download `private_installer.zip` from the latest Forgejo release.
+1. Download `private_installer.zip` from the
+   [latest release](https://github.com/carlos-sarmiento/hass-private-installer/releases/latest).
 2. Create `<config>/custom_components/private_installer` in the Home Assistant
    configuration directory.
 3. Extract the ZIP contents directly into that directory. `manifest.json`
@@ -40,10 +41,22 @@ Add more provider domains from the Private Installer integration's
 **Configure** menu. Each credential is a Home Assistant config subentry and is
 kept out of service responses, WebSocket responses, entity state, and logs.
 
-For GitHub, enter `https://github.com` and a personal access token that can read
-the intended repositories. For Forgejo, enter the server's complete HTTPS base
-URL, including any path prefix, and a token that can read the intended
-repositories.
+For GitHub, create a fine-grained personal access token for the repository owner,
+limit repository access to the private repositories Private Installer will
+manage, and grant the token read-only **Contents** permission. GitHub also adds
+the required read-only **Metadata** permission. The GitHub endpoint is fixed at
+`https://github.com`, so setup does not ask for a base URL.
+
+For Forgejo, create a personal access token for an account that can read the
+intended private repositories and select the `read:repository` scope. Enter the
+server's complete HTTPS base URL, including any path prefix.
+
+Setup calls the provider's version and current-user endpoints. This proves that
+the server is reachable and the token authenticates, but it cannot prove access
+to an intended private repository because no repository has been selected yet.
+Repository access is verified on first install or refresh; a repository access
+failure means the token's repository selection, permission, or owning account
+access must be corrected.
 
 To let Private Installer manage its own updates, install its canonical HTTPS
 repository URL as an `integration` package after configuring the corresponding
@@ -78,17 +91,20 @@ checks at startup and every six hours. Updates remain manual.
 All services require a Home Assistant administrator. Mutation services are
 serialized, awaited, and can return structured response data.
 
-| Service                     | Required fields                        | Optional fields                         |
-| --------------------------- | -------------------------------------- | --------------------------------------- |
-| `private_installer.install` | `repository_url`, `package_type`       | `channel`, `repository_path`            |
-| `private_installer.update`  | `package_id`                           | None                                    |
-| `private_installer.remove`  | `package_id`                           | None                                    |
-| `private_installer.refresh` | None                                   | `package_id`                            |
+| Service                            | Required fields                  | Optional fields              |
+| ---------------------------------- | -------------------------------- | ---------------------------- |
+| `private_installer.install`        | `repository_url`, `package_type` | `channel`, `repository_path` |
+| `private_installer.update`         | `package_id`                     | None                         |
+| `private_installer.change_channel` | `package_id`, `channel`          | None                         |
+| `private_installer.remove`         | `package_id`, `confirm`          | None                         |
+| `private_installer.refresh`        | None                             | `package_id`                 |
 
-The install, update, and remove responses include the operation and package
-IDs, whether files changed, installed and latest versions, restart state, and
-the plugin resource URL when applicable. Refresh returns `refreshed` and
-`failed` counts.
+The install, update, channel-change, and remove responses include the operation
+and package IDs, whether files changed, installed and latest versions, restart
+state, and the plugin resource URL when applicable. Refresh returns `refreshed`
+and `failed` counts. Removal requires `confirm: true`; this explicit
+confirmation acknowledges permanent deletion of managed files and declared
+persistent data.
 
 ## Installation behavior
 
@@ -127,11 +143,21 @@ journaled directory swap and roll back if filesystem, resource, or metadata
 persistence fails. Startup recovery restores any operation interrupted by a
 Home Assistant or host failure.
 
+Use `private_installer.change_channel` or the package card to switch an owned
+package among `release`, `main`, and `master` in place. Channel changes use the
+same transaction as an update and preserve a declared persistent directory.
+
 Removing a package removes only its managed files and, for a plugin, its owned
-Lovelace resource. Removing a custom integration still requires a Home
-Assistant restart. Restart-required package state and the shared repair issue
-survive config entry reloads and clear only after a new Home Assistant process
-starts.
+Lovelace resource. Before removing a custom integration, remove or resolve its
+configured instances under **Settings → Devices & services**; the sidebar
+detects those instances, warns explicitly, and links to the integration's
+settings. Private Installer cannot remove its own managed integration record.
+
+Removing a custom integration still requires a Home Assistant restart. The
+global restart obligation and shared repair issue survive package removal and
+config entry reloads, including removal of the last managed package, and clear
+only after a new Home Assistant process starts. The sidebar restart banner
+links to the repair flow.
 
 ## Supported `hacs.json` fields
 

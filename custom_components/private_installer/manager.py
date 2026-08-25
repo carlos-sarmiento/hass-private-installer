@@ -42,6 +42,8 @@ from .exceptions import (
     PackageNotFoundError,
     PrivateInstallerError,
     ReleaseNotFoundError,
+    RemovalNotConfirmedError,
+    SelfRemovalError,
     StorageError,
     TargetCollisionError,
 )
@@ -234,6 +236,19 @@ class PrivateInstallerManager:
             is_update=True,
         )
 
+    async def async_change_channel(self, package_id: str, channel: str) -> OperationResult:
+        """Reinstall an existing package in place from another channel."""
+        record = self.store.packages.get(package_id)
+        if record is None:
+            raise PackageNotFoundError(package_id)
+        return await self._async_install(
+            record.repository_url,
+            record.package_type,
+            channel,
+            record.repository_path,
+            is_update=True,
+        )
+
     async def _async_install(
         self,
         repository_url: str,
@@ -249,12 +264,18 @@ class PrivateInstallerManager:
             ref.provider, ref.base_url, ref.full_name, package_type, repository_path
         )
         existing = self.store.packages.get(package_id)
-        if existing and existing.channel != channel:
+        if existing and existing.channel != channel and not is_update:
             raise ChannelMismatchError("Remove the package before changing its channel")
         if existing and not is_update:
             return self._result(uuid.uuid4().hex, existing, changed=False)
 
-        operation = "update" if existing else "install"
+        operation = (
+            "change_channel"
+            if existing and existing.channel != channel
+            else "update"
+            if existing
+            else "install"
+        )
         operation_id = uuid.uuid4().hex
         async with self._mutation_lock:
             self._progress(operation_id, package_id, operation, "queued", 0, "Operation queued")
@@ -267,7 +288,12 @@ class PrivateInstallerManager:
                 self._progress(operation_id, package_id, operation, "resolving", 10, "Resolving repository")
                 metadata = await provider.repository(ref)
                 version = await provider.resolve_version(ref, channel)
-                if existing and self._version_matches(existing, version) and self._target(existing).exists():
+                if (
+                    existing
+                    and existing.channel == channel
+                    and self._version_matches(existing, version)
+                    and self._target(existing).exists()
+                ):
                     existing.latest_version = version.display_version
                     existing.latest_sha = version.full_sha
                     existing.last_checked = utcnow_iso()
@@ -336,6 +362,7 @@ class PrivateInstallerManager:
                     },
                 )
                 await self.hass.async_add_executor_job(transaction.begin)
+                previous_restart_required = self.store.restart_required
                 try:
                     self._progress(operation_id, package_id, operation, "installing", 70, "Installing files")
                     await self.hass.async_add_executor_job(transaction.swap)
@@ -343,6 +370,8 @@ class PrivateInstallerManager:
                     if package_type == PACKAGE_PLUGIN and resource_url:
                         await self.frontend.async_set_resource(package_id, resource_url)
                     self.store.packages[package_id] = record
+                    if package_type == PACKAGE_INTEGRATION:
+                        self.store.restart_required = True
                     await self.store.async_save(self.process_marker)
                     await self.hass.async_add_executor_job(transaction.commit)
                 except Exception:
@@ -355,6 +384,7 @@ class PrivateInstallerManager:
                         self.store.packages.pop(package_id, None)
                         if package_type == PACKAGE_PLUGIN:
                             await self.frontend.async_remove_resource(package_id)
+                    self.store.restart_required = previous_restart_required
                     await self.store.async_save(self.process_marker)
                     raise
 
@@ -580,11 +610,20 @@ class PrivateInstallerManager:
         self._notify("refreshed", package_id or "")
         return {"refreshed": refreshed, "failed": failed}
 
-    async def async_remove(self, package_id: str) -> OperationResult:
+    async def async_remove(self, package_id: str, *, confirm: bool = False) -> OperationResult:
         """Remove one managed package and its owned Lovelace resource."""
         record = self.store.packages.get(package_id)
         if record is None:
             raise PackageNotFoundError(package_id)
+        if record.package_type == PACKAGE_INTEGRATION and record.integration_domain == DOMAIN:
+            raise SelfRemovalError(
+                "Private Installer cannot remove itself; retain it for managed recovery and updates"
+            )
+        if not confirm:
+            raise RemovalNotConfirmedError(
+                "Removal requires explicit confirmation because managed files and persistent data "
+                "will be deleted"
+            )
         operation_id = uuid.uuid4().hex
         async with self._mutation_lock:
             target = self._target(record)
@@ -598,6 +637,7 @@ class PrivateInstallerManager:
                 {"package_id": package_id, "previous_record": record.to_dict()},
             )
             await self.hass.async_add_executor_job(transaction.begin)
+            previous_restart_required = self.store.restart_required
             try:
                 self._progress(operation_id, package_id, "remove", "installing", 70, "Removing files")
                 await self.hass.async_add_executor_job(transaction.swap)
@@ -606,6 +646,8 @@ class PrivateInstallerManager:
                 if record.package_type == PACKAGE_PLUGIN:
                     await self.frontend.async_remove_resource(package_id)
                 self.store.packages.pop(package_id)
+                if record.package_type == PACKAGE_INTEGRATION:
+                    self.store.restart_required = True
                 await self.store.async_save(self.process_marker)
                 await self.hass.async_add_executor_job(transaction.commit)
             except Exception:
@@ -613,6 +655,7 @@ class PrivateInstallerManager:
                 self.store.packages[package_id] = record
                 if record.package_type == PACKAGE_PLUGIN and record.resource_url:
                     await self.frontend.async_set_resource(package_id, record.resource_url)
+                self.store.restart_required = previous_restart_required
                 await self.store.async_save(self.process_marker)
                 raise
             restart = record.package_type == PACKAGE_INTEGRATION
@@ -648,13 +691,24 @@ class PrivateInstallerManager:
         for record in sorted(self.store.packages.values(), key=lambda item: item.display_name.casefold()):
             data = record.to_dict()
             data["update_available"] = record.update_available
+            data["can_remove"] = not (
+                record.package_type == PACKAGE_INTEGRATION
+                and record.integration_domain == DOMAIN
+            )
+            config_entry_count = (
+                len(self.hass.config_entries.async_entries(record.integration_domain))
+                if record.package_type == PACKAGE_INTEGRATION and record.integration_domain
+                else 0
+            )
+            data["config_entry_count"] = config_entry_count
+            data["configured"] = config_entry_count > 0
             if record.repository_private:
                 data["release_url"] = None
             packages.append(data)
         return {
             "domains": domains,
             "packages": packages,
-            "restart_required": any(record.restart_required for record in self.store.packages.values()),
+            "restart_required": self.store.restart_required,
         }
 
     def _target_for(
@@ -739,5 +793,6 @@ class PrivateInstallerManager:
             record.restart_required = False
             if record.status == "restart_required":
                 record.status = "ready"
+        self.store.restart_required = False
         ir.async_delete_issue(self.hass, DOMAIN, RESTART_ISSUE_ID)
         return True

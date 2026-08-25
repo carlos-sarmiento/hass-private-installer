@@ -42,8 +42,14 @@ def async_register_websocket(hass: HomeAssistant, manager: PrivateInstallerManag
                 result = result.to_dict()
             elif operation == "update":
                 result = (await manager.async_update(msg["package_id"])).to_dict()
+            elif operation == "change_channel":
+                result = (
+                    await manager.async_change_channel(msg["package_id"], msg["channel"])
+                ).to_dict()
             elif operation == "remove":
-                result = (await manager.async_remove(msg["package_id"])).to_dict()
+                result = (
+                    await manager.async_remove(msg["package_id"], confirm=msg["confirm"])
+                ).to_dict()
             else:
                 result = await manager.async_refresh(msg.get("package_id"))
         except PrivateInstallerError as err:
@@ -85,7 +91,38 @@ def async_register_websocket(hass: HomeAssistant, manager: PrivateInstallerManag
         return handler
 
     update = package_command("update")
-    remove = package_command("remove")
+
+    @websocket_api.require_admin
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): f"{DOMAIN}/change_channel",
+            vol.Required("package_id"): str,
+            vol.Required("channel"): vol.In(CHANNELS),
+        }
+    )
+    @websocket_api.async_response
+    async def change_channel(
+        _hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        await run_operation(connection, msg, "change_channel")
+
+    @websocket_api.require_admin
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): f"{DOMAIN}/remove",
+            vol.Required("package_id"): str,
+            vol.Required("confirm"): bool,
+        }
+    )
+    @websocket_api.async_response
+    async def remove(
+        _hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        await run_operation(connection, msg, "remove")
 
     @websocket_api.require_admin
     @websocket_api.websocket_command(
@@ -114,5 +151,13 @@ def async_register_websocket(hass: HomeAssistant, manager: PrivateInstallerManag
         connection.subscriptions[msg["id"]] = hass.bus.async_listen(EVENT_PROGRESS, forward)
         connection.send_result(msg["id"])
 
-    for command in (state, install, update, remove, refresh, subscribe):
+    for command in (
+        state,
+        install,
+        update,
+        change_channel,
+        remove,
+        refresh,
+        subscribe,
+    ):
         websocket_api.async_register_command(hass, command)

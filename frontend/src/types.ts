@@ -27,6 +27,7 @@ export interface PackageState {
   repository_url: string;
   repository_path: string;
   package_type: PackageType;
+  integration_domain: string | null;
   channel: Channel;
   installed_version: string;
   latest_version: string;
@@ -34,6 +35,9 @@ export interface PackageState {
   available: boolean;
   status: string;
   restart_required: boolean;
+  can_remove: boolean;
+  configured: boolean;
+  config_entry_count: number;
   resource_url: string | null;
   release_url: string | null;
   last_error: string | null;
@@ -44,6 +48,16 @@ export interface InstallerState {
   domains: DomainState[];
   packages: PackageState[];
   restart_required: boolean;
+}
+
+export interface OperationResult {
+  operation_id: string;
+  package_id: string;
+  changed: boolean;
+  installed_version: string | null;
+  latest_version: string | null;
+  restart_required: boolean;
+  resource_url: string | null;
 }
 
 export interface ProgressEvent {

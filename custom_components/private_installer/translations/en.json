@@ -3,10 +3,23 @@
   "config": {
     "step": {
       "user": {
-        "title": "Add your first repository domain",
-        "description": "Configure a token for GitHub.com or a Forgejo server.",
+        "title": "Choose your first repository provider",
+        "description": "Choose GitHub.com or a Forgejo server.",
         "data": {
-          "provider": "Provider",
+          "provider": "Provider"
+        }
+      },
+      "github": {
+        "title": "Connect GitHub.com",
+        "description": "The fixed domain is https://github.com. Use a fine-grained token limited to the intended repositories with read-only Contents permission. Setup verifies authentication; private repository access is verified on first use.",
+        "data": {
+          "token": "Access token"
+        }
+      },
+      "forgejo": {
+        "title": "Connect a Forgejo server",
+        "description": "Use a personal access token from an account that can access the intended private repositories and select the read:repository scope. Setup verifies authentication; private repository access is verified on first use.",
+        "data": {
           "base_url": "Forgejo base URL",
           "token": "Access token"
         }
@@ -33,9 +46,22 @@
       "title": "Repository domain",
       "step": {
         "user": {
-          "title": "Add repository domain",
+          "title": "Choose a repository provider",
           "data": {
-            "provider": "Provider",
+            "provider": "Provider"
+          }
+        },
+        "github": {
+          "title": "Connect GitHub.com",
+          "description": "The fixed domain is https://github.com. Use a fine-grained token limited to the intended repositories with read-only Contents permission. Setup verifies authentication; private repository access is verified on first use.",
+          "data": {
+            "token": "Access token"
+          }
+        },
+        "forgejo": {
+          "title": "Connect a Forgejo server",
+          "description": "Use a personal access token from an account that can access the intended private repositories and select the read:repository scope. Setup verifies authentication; private repository access is verified on first use.",
+          "data": {
             "base_url": "Forgejo base URL",
             "token": "Access token"
           }
@@ -66,7 +92,7 @@
     },
     "restart_required": {
       "title": "Restart required for custom integration changes",
-      "description": "Home Assistant must restart to finish applying installed, updated, or removed custom integrations.",
+      "description": "Home Assistant must restart to finish applying installed, updated, channel-changed, or removed custom integrations. The Private Installer sidebar links back to this repair until the next Home Assistant process starts.",
       "fix_flow": {
         "step": {
           "confirm_restart": {

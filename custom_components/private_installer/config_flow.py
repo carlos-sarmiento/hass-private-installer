@@ -15,6 +15,11 @@ from homeassistant.config_entries import (
 )
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import (
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
 
 from .const import (
     CONF_BASE_URL,
@@ -22,6 +27,7 @@ from .const import (
     CONF_TOKEN,
     CONTROLLER_UNIQUE_ID,
     DOMAIN,
+    PROVIDER_FORGEJO,
     PROVIDER_GITHUB,
     PROVIDERS,
     SUBENTRY_TYPE_CREDENTIAL,
@@ -31,20 +37,26 @@ from .models import Credential
 from .providers import create_provider
 from .urls import normalize_base_url
 
+TOKEN_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 
-def _credential_schema(defaults: dict[str, Any] | None = None) -> vol.Schema:
+
+def _provider_schema(default: str = PROVIDER_GITHUB) -> vol.Schema:
+    return vol.Schema({vol.Required(CONF_PROVIDER, default=default): vol.In(PROVIDERS)})
+
+
+def _credential_schema(
+    provider: str, defaults: dict[str, Any] | None = None
+) -> vol.Schema:
     defaults = defaults or {}
-    return vol.Schema(
-        {
+    schema: dict[vol.Marker, Any] = {}
+    if provider == PROVIDER_FORGEJO:
+        schema[
             vol.Required(
-                CONF_PROVIDER, default=defaults.get(CONF_PROVIDER, PROVIDER_GITHUB)
-            ): vol.In(PROVIDERS),
-            vol.Optional(
-                CONF_BASE_URL, default=defaults.get(CONF_BASE_URL, "https://github.com")
-            ): str,
-            vol.Required(CONF_TOKEN, default=defaults.get(CONF_TOKEN, "")): str,
-        }
-    )
+                CONF_BASE_URL, default=defaults.get(CONF_BASE_URL, "https://")
+            )
+        ] = str
+    schema[vol.Required(CONF_TOKEN, default=defaults.get(CONF_TOKEN, ""))] = TOKEN_SELECTOR
+    return vol.Schema(schema)
 
 
 async def _validated_data(hass: Any, user_input: dict[str, Any]) -> dict[str, str]:
@@ -71,13 +83,36 @@ class PrivateInstallerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     MINOR_VERSION = 1
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Handle initial setup."""
+        """Choose the provider for initial setup."""
         await self.async_set_unique_id(CONTROLLER_UNIQUE_ID)
         self._abort_if_unique_id_configured()
+        if user_input is not None:
+            provider = str(user_input[CONF_PROVIDER])
+            return await getattr(self, f"async_step_{provider}")()
+        return self.async_show_form(step_id="user", data_schema=_provider_schema())
+
+    async def async_step_github(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Configure the fixed GitHub.com domain."""
+        return await self._async_step_credentials(PROVIDER_GITHUB, user_input)
+
+    async def async_step_forgejo(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Configure a Forgejo domain."""
+        return await self._async_step_credentials(PROVIDER_FORGEJO, user_input)
+
+    async def _async_step_credentials(
+        self, provider: str, user_input: dict[str, Any] | None
+    ) -> ConfigFlowResult:
+        """Validate and save the first provider credential."""
         errors: dict[str, str] = {}
         if user_input is not None:
+            candidate = dict(user_input)
+            candidate[CONF_PROVIDER] = provider
             try:
-                data = await _validated_data(self.hass, user_input)
+                data = await _validated_data(self.hass, candidate)
             except AuthenticationError:
                 errors["base"] = "invalid_auth"
             except InvalidURLError:
@@ -97,8 +132,8 @@ class PrivateInstallerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     subentries=[subentry.as_dict()],
                 )
         return self.async_show_form(
-            step_id="user",
-            data_schema=_credential_schema(user_input),
+            step_id=provider,
+            data_schema=_credential_schema(provider, user_input),
             errors=errors,
         )
 
@@ -117,11 +152,34 @@ class CredentialSubentryFlow(ConfigSubentryFlow):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Add a domain credential."""
+        """Choose the provider for an additional credential."""
+        if user_input is not None:
+            provider = str(user_input[CONF_PROVIDER])
+            return await getattr(self, f"async_step_{provider}")()
+        return self.async_show_form(step_id="user", data_schema=_provider_schema())
+
+    async def async_step_github(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Add the fixed GitHub.com domain."""
+        return await self._async_step_credentials(PROVIDER_GITHUB, user_input)
+
+    async def async_step_forgejo(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Add a Forgejo domain."""
+        return await self._async_step_credentials(PROVIDER_FORGEJO, user_input)
+
+    async def _async_step_credentials(
+        self, provider: str, user_input: dict[str, Any] | None
+    ) -> SubentryFlowResult:
+        """Validate and add a provider credential."""
         errors: dict[str, str] = {}
         if user_input is not None:
+            candidate = dict(user_input)
+            candidate[CONF_PROVIDER] = provider
             try:
-                data = await _validated_data(self.hass, user_input)
+                data = await _validated_data(self.hass, candidate)
             except AuthenticationError:
                 errors["base"] = "invalid_auth"
             except InvalidURLError:
@@ -129,7 +187,7 @@ class CredentialSubentryFlow(ConfigSubentryFlow):
             except PrivateInstallerError:
                 errors["base"] = "cannot_connect"
             else:
-                entry = self._async_get_config_entry(self.context["entry_id"])
+                entry = self._get_entry()
                 if any(item.unique_id == data[CONF_BASE_URL] for item in entry.subentries.values()):
                     return self.async_abort(reason="already_configured")
                 return self.async_create_entry(
@@ -138,14 +196,16 @@ class CredentialSubentryFlow(ConfigSubentryFlow):
                     unique_id=data[CONF_BASE_URL],
                 )
         return self.async_show_form(
-            step_id="user", data_schema=_credential_schema(user_input), errors=errors
+            step_id=provider,
+            data_schema=_credential_schema(provider, user_input),
+            errors=errors,
         )
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
         """Replace a credential token while keeping its domain identity."""
-        entry = self._async_get_config_entry(self.context["entry_id"])
+        entry = self._get_entry()
         subentry = self._get_reconfigure_subentry()
         defaults = dict(subentry.data)
         defaults[CONF_TOKEN] = ""
@@ -164,7 +224,7 @@ class CredentialSubentryFlow(ConfigSubentryFlow):
                 return self.async_update_and_abort(entry, subentry, data=data)
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=vol.Schema({vol.Required(CONF_TOKEN): str}),
+            data_schema=vol.Schema({vol.Required(CONF_TOKEN): TOKEN_SELECTOR}),
             errors=errors,
             description_placeholders={"base_url": str(subentry.data[CONF_BASE_URL])},
         )

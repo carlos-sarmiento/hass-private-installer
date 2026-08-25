@@ -85,6 +85,18 @@ class PackageNotFoundError(PrivateInstallerError):
     code = "package_not_found"
 
 
+class RemovalNotConfirmedError(PrivateInstallerError):
+    """Package removal was not explicitly confirmed."""
+
+    code = "removal_not_confirmed"
+
+
+class SelfRemovalError(PrivateInstallerError):
+    """Private Installer cannot remove its own integration package."""
+
+    code = "self_removal_forbidden"
+
+
 class OperationInProgressError(PrivateInstallerError):
     """A filesystem mutation is already running."""
 

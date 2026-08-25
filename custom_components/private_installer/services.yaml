@@ -43,9 +43,9 @@ update:
       required: true
       selector:
         text:
-remove:
-  name: Remove package
-  description: Removes the managed files and any owned Lovelace resource.
+change_channel:
+  name: Change package channel
+  description: Reinstalls an owned package in place from release, main, or master while preserving its declared persistent directory.
   fields:
     package_id:
       name: Package ID
@@ -53,6 +53,32 @@ remove:
       required: true
       selector:
         text:
+    channel:
+      name: Channel
+      description: New release or branch channel to install transactionally in place.
+      required: true
+      selector:
+        select:
+          options:
+            - release
+            - main
+            - master
+remove:
+  name: Remove package
+  description: Permanently removes managed files, declared persistent data, and any owned Lovelace resource. Resolve configured integration instances first. Private Installer cannot remove itself.
+  fields:
+    package_id:
+      name: Package ID
+      description: Stable package identifier returned by install or shown in the sidebar.
+      required: true
+      selector:
+        text:
+    confirm:
+      name: Confirm permanent removal
+      description: Explicitly confirms that managed files and persistent data may be permanently deleted.
+      required: true
+      selector:
+        boolean:
 refresh:
   name: Refresh packages
   description: Checks one or every installed package for a newer release or branch head.

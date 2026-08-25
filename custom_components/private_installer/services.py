@@ -16,6 +16,7 @@ from .manager import PrivateInstallerManager
 
 SERVICE_INSTALL = "install"
 SERVICE_UPDATE = "update"
+SERVICE_CHANGE_CHANNEL = "change_channel"
 SERVICE_REMOVE = "remove"
 SERVICE_REFRESH = "refresh"
 
@@ -28,6 +29,18 @@ INSTALL_SCHEMA = vol.Schema(
     }
 )
 PACKAGE_SCHEMA = vol.Schema({vol.Required("package_id"): cv.string})
+CHANGE_CHANNEL_SCHEMA = vol.Schema(
+    {
+        vol.Required("package_id"): cv.string,
+        vol.Required("channel"): vol.In(CHANNELS),
+    }
+)
+REMOVE_SCHEMA = vol.Schema(
+    {
+        vol.Required("package_id"): cv.string,
+        vol.Required("confirm"): cv.boolean,
+    }
+)
 REFRESH_SCHEMA = vol.Schema({vol.Optional("package_id"): cv.string})
 
 
@@ -54,7 +67,18 @@ def async_register_services(hass: HomeAssistant, manager: PrivateInstallerManage
 
     async def remove(call: ServiceCall) -> dict[str, Any]:
         try:
-            result = await manager.async_remove(call.data["package_id"])
+            result = await manager.async_remove(
+                call.data["package_id"], confirm=call.data["confirm"]
+            )
+        except PrivateInstallerError as err:
+            raise _error(err) from err
+        return result.to_dict()
+
+    async def change_channel(call: ServiceCall) -> dict[str, Any]:
+        try:
+            result = await manager.async_change_channel(
+                call.data["package_id"], call.data["channel"]
+            )
         except PrivateInstallerError as err:
             raise _error(err) from err
         return result.to_dict()
@@ -68,7 +92,8 @@ def async_register_services(hass: HomeAssistant, manager: PrivateInstallerManage
     for name, handler, schema in (
         (SERVICE_INSTALL, install, INSTALL_SCHEMA),
         (SERVICE_UPDATE, update, PACKAGE_SCHEMA),
-        (SERVICE_REMOVE, remove, PACKAGE_SCHEMA),
+        (SERVICE_CHANGE_CHANNEL, change_channel, CHANGE_CHANNEL_SCHEMA),
+        (SERVICE_REMOVE, remove, REMOVE_SCHEMA),
         (SERVICE_REFRESH, refresh, REFRESH_SCHEMA),
     ):
         async_register_admin_service(
@@ -83,5 +108,11 @@ def async_register_services(hass: HomeAssistant, manager: PrivateInstallerManage
 
 def async_unregister_services(hass: HomeAssistant) -> None:
     """Remove all integration services."""
-    for name in (SERVICE_INSTALL, SERVICE_UPDATE, SERVICE_REMOVE, SERVICE_REFRESH):
+    for name in (
+        SERVICE_INSTALL,
+        SERVICE_UPDATE,
+        SERVICE_CHANGE_CHANNEL,
+        SERVICE_REMOVE,
+        SERVICE_REFRESH,
+    ):
         hass.services.async_remove(DOMAIN, name)

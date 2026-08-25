@@ -19,6 +19,7 @@ class PackageStore:
         self._store: Store[dict[str, Any]] = Store(hass, STORE_VERSION, STORE_KEY)
         self.packages: dict[str, PackageRecord] = {}
         self.process_marker: str | None = None
+        self.restart_required = False
 
     async def async_load(self) -> None:
         """Load records and tolerate an absent first-run store."""
@@ -33,6 +34,9 @@ class PackageStore:
         }
         marker = data.get("process_marker")
         self.process_marker = marker if isinstance(marker, str) else None
+        self.restart_required = data.get("restart_required") is True or any(
+            record.restart_required for record in self.packages.values()
+        )
 
     async def async_save(self, process_marker: str) -> None:
         """Save all records immediately."""
@@ -40,6 +44,7 @@ class PackageStore:
         await self._store.async_save(
             {
                 "process_marker": process_marker,
+                "restart_required": self.restart_required,
                 "packages": {
                     package_id: record.to_dict() for package_id, record in self.packages.items()
                 },

@@ -2,6 +2,18 @@
 
 All notable project changes are documented here.
 
+## 2026.08.25.1
+
+- Rebuilt the sidebar as a native Home Assistant management surface with
+  durable per-package feedback, copyable identifiers and plugin resource URLs,
+  accessible dialogs, credential health, and direct restart-repair navigation.
+- Added safe in-place channel changes and protected Private Installer from
+  removing itself.
+- Persisted the global restart obligation after package removal and added
+  configured-integration warnings before deleting custom integration code.
+- Split GitHub and Forgejo credential forms, masked token inputs, corrected
+  canonical documentation links, and documented least-privilege token access.
+
 ## 2026.08.25
 
 - Move downloaded integration manifest reads and frontend asset writes off the

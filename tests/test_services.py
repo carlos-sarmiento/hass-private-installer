@@ -28,6 +28,7 @@ async def test_admin_install_service_returns_structured_response(
     manager = MagicMock()
     manager.async_install = AsyncMock(return_value=result)
     manager.async_update = AsyncMock()
+    manager.async_change_channel = AsyncMock()
     manager.async_remove = AsyncMock()
     manager.async_refresh = AsyncMock()
     async_register_services(hass, manager)
@@ -51,3 +52,48 @@ async def test_admin_install_service_returns_structured_response(
         channel="release",
         repository_path="",
     )
+
+
+async def test_change_channel_and_confirmed_remove_service_contracts(
+    hass: HomeAssistant, hass_admin_user: User
+) -> None:
+    """Forward first-class channel changes and explicit removal confirmation."""
+    result = OperationResult(
+        operation_id="operation-2",
+        package_id="package-1",
+        changed=True,
+        installed_version="main",
+        latest_version="main",
+        restart_required=True,
+        resource_url=None,
+    )
+    manager = MagicMock()
+    manager.async_install = AsyncMock()
+    manager.async_update = AsyncMock()
+    manager.async_change_channel = AsyncMock(return_value=result)
+    manager.async_remove = AsyncMock(return_value=result)
+    manager.async_refresh = AsyncMock()
+    async_register_services(hass, manager)
+    context = Context(user_id=hass_admin_user.id)
+
+    channel_response = await hass.services.async_call(
+        DOMAIN,
+        "change_channel",
+        {"package_id": "package-1", "channel": "main"},
+        blocking=True,
+        return_response=True,
+        context=context,
+    )
+    remove_response = await hass.services.async_call(
+        DOMAIN,
+        "remove",
+        {"package_id": "package-1", "confirm": True},
+        blocking=True,
+        return_response=True,
+        context=context,
+    )
+
+    assert channel_response == result.to_dict()
+    assert remove_response == result.to_dict()
+    manager.async_change_channel.assert_awaited_once_with("package-1", "main")
+    manager.async_remove.assert_awaited_once_with("package-1", confirm=True)
