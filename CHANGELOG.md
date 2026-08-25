@@ -2,6 +2,11 @@
 
 All notable project changes are documented here.
 
+## 2026.08.24.1
+
+- Allow Private Installer to adopt its existing manually installed component
+  directory so that it can install and update itself.
+
 ## 2026.08.24
 
 - Added a persistent, fixable Home Assistant repair issue after custom

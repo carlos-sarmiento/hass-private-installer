@@ -121,16 +121,21 @@ def source_zip(files: dict[str, str]) -> bytes:
     return stream.getvalue()
 
 
-def integration_zip(version: str, *, persistent_value: str | None = None) -> bytes:
+def integration_zip(
+    version: str,
+    *,
+    domain: str = "demo",
+    persistent_value: str | None = None,
+) -> bytes:
     """Build a valid custom integration source archive."""
     files = {
-        "custom_components/demo/manifest.json": json.dumps(
-            {"domain": "demo", "name": "Demo", "version": version}
+        f"custom_components/{domain}/manifest.json": json.dumps(
+            {"domain": domain, "name": "Demo", "version": version}
         ),
-        "custom_components/demo/__init__.py": f'VERSION = "{version}"\n',
+        f"custom_components/{domain}/__init__.py": f'VERSION = "{version}"\n',
     }
     if persistent_value is not None:
-        files["custom_components/demo/data/upstream.txt"] = persistent_value
+        files[f"custom_components/{domain}/data/upstream.txt"] = persistent_value
     return source_zip(files)
 
 
@@ -232,6 +237,27 @@ async def test_unmanaged_integration_collision_is_preserved(tmp_path: Path) -> N
 
     assert sentinel.read_text() == "keep me"
     assert installer.store.packages == {}
+
+
+async def test_self_install_adopts_existing_private_installer_directory(tmp_path: Path) -> None:
+    """Allow Private Installer to adopt and replace its manual installation."""
+    installer = manager(tmp_path)
+    target = tmp_path / "custom_components" / "private_installer"
+    target.mkdir()
+    (target / "old.py").write_text("manual installation")
+    provider = FakeProvider(integration_zip("2.0.0", domain="private_installer"))
+
+    with patch("custom_components.private_installer.manager.create_provider", return_value=provider):
+        result = await installer.async_install(
+            "https://github.com/owner/project", "integration", "release"
+        )
+
+    assert result.changed is True
+    assert result.restart_required is True
+    assert not (target / "old.py").exists()
+    assert (target / "__init__.py").read_text() == 'VERSION = "2.0.0"\n'
+    assert installer.store.packages[result.package_id].integration_domain == "private_installer"
+    installer._create_restart_issue.assert_called_once()
 
 
 async def test_persistent_directory_survives_update(tmp_path: Path) -> None:

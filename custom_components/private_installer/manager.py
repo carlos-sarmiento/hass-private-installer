@@ -287,7 +287,15 @@ class PrivateInstallerManager:
                 )
                 target = self._target_for(package_type, package_id, resolved)
                 if target.exists() and (
-                    existing is None or Path(existing.target_path) != target.relative_to(self.config_directory)
+                    (
+                        existing is None
+                        and not self._is_self_install_target(package_type, resolved, target)
+                    )
+                    or (
+                        existing is not None
+                        and Path(existing.target_path)
+                        != target.relative_to(self.config_directory)
+                    )
                 ):
                     raise TargetCollisionError(f"Target already exists: {target}")
 
@@ -638,6 +646,15 @@ class PrivateInstallerManager:
         if not target.resolve().is_relative_to(self.config_directory.resolve()):
             raise TargetCollisionError("Stored target escaped the Home Assistant configuration")
         return target
+
+    def _is_self_install_target(
+        self, package_type: str, resolved: ResolvedPackage, target: Path
+    ) -> bool:
+        return (
+            package_type == PACKAGE_INTEGRATION
+            and resolved.integration_domain == DOMAIN
+            and target == self.component_directory / DOMAIN
+        )
 
     @staticmethod
     def _version_matches(record: PackageRecord, version: ResolvedVersion) -> bool:
