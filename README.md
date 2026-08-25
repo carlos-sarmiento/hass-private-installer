@@ -45,6 +45,12 @@ the intended repositories. For Forgejo, enter the server's complete HTTPS base
 URL, including any path prefix, and a token that can read the intended
 repositories.
 
+To let Private Installer manage its own updates, install its canonical HTTPS
+repository URL as an `integration` package after configuring the corresponding
+Forgejo credential. It safely adopts the existing manually installed
+`<config>/custom_components/private_installer` directory and then exposes its
+future releases through its update entity.
+
 ## Install a package
 
 Use the **Private Installer** sidebar, or call
@@ -92,9 +98,14 @@ resource handling.
 ### Custom integrations
 
 Private Installer validates `manifest.json`, installs into
-`<config>/custom_components/<domain>`, and reports that a manual Home Assistant
-restart is required after install, update, or removal. It never overwrites an
-existing target that it does not own.
+`<config>/custom_components/<domain>`, and creates a fixable Home Assistant
+repair issue after an install, update, or removal requires a restart. The
+repair flow can restart Home Assistant after confirmation.
+
+Private Installer never overwrites an existing target that it does not own.
+The only exception is its exact
+`<config>/custom_components/private_installer` directory, which it may adopt
+during its first self-install.
 
 ### Frontend plugins
 
@@ -118,7 +129,9 @@ Home Assistant or host failure.
 
 Removing a package removes only its managed files and, for a plugin, its owned
 Lovelace resource. Removing a custom integration still requires a Home
-Assistant restart.
+Assistant restart. Restart-required package state and the shared repair issue
+survive config entry reloads and clear only after a new Home Assistant process
+starts.
 
 ## Supported `hacs.json` fields
 

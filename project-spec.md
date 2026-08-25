@@ -18,22 +18,22 @@ manual Home Assistant update entity.
 
 ## Fixed decisions
 
-| Area                  | Decision                                                        |
-| --------------------- | --------------------------------------------------------------- |
-| Integration domain    | `private_installer`                                             |
-| Home Assistant target | Latest 2026.8 patch release only                                |
-| Providers             | GitHub.com and arbitrary Forgejo HTTPS base URLs                |
-| Credentials           | Required token per configured base URL                          |
-| Configuration         | Singleton controller entry plus credential subentries           |
-| Package types         | Explicit `integration` or `plugin`                              |
-| Channels              | Explicit `release`, `main`, or `master`; default `release`      |
-| Release policy        | Latest stable only; no prerelease or version selection          |
-| Update policy         | Startup and six-hour checks; manual installation                |
-| User interfaces       | Admin sidebar, admin services, and update entities              |
-| Integration reload    | Manual Home Assistant restart                                   |
-| Plugin reload         | Versioned Lovelace resource URL                                 |
-| Coexistence           | HACS allowed; unmanaged target collision fails                  |
-| Distribution          | Standalone ZIP attached to calendar-version Forgejo releases    |
+| Area                  | Decision                                                            |
+| --------------------- | ------------------------------------------------------------------- |
+| Integration domain    | `private_installer`                                                 |
+| Home Assistant target | Latest 2026.8 patch release only                                    |
+| Providers             | GitHub.com and arbitrary Forgejo HTTPS base URLs                    |
+| Credentials           | Required token per configured base URL                              |
+| Configuration         | Singleton controller entry plus credential subentries               |
+| Package types         | Explicit `integration` or `plugin`                                  |
+| Channels              | Explicit `release`, `main`, or `master`; default `release`          |
+| Release policy        | Latest stable only; no prerelease or version selection              |
+| Update policy         | Startup and six-hour checks; manual installation                    |
+| User interfaces       | Admin sidebar, admin services, and update entities                  |
+| Integration reload    | Fixable repair followed by Home Assistant process restart           |
+| Plugin reload         | Versioned Lovelace resource URL                                     |
+| Coexistence           | HACS allowed; unmanaged target collision fails except self-adoption |
+| Distribution          | Standalone ZIP attached to calendar-version Forgejo releases        |
 
 ## Functional requirements
 
@@ -90,6 +90,8 @@ package lifecycle, state, and administrator interface contracts.
 - Integration targets are `custom_components/<integration-domain>`.
 - Plugin targets are `www/private_installer/<package-id>`.
 - Existing targets not recorded as owned fail without modification.
+- The exact `custom_components/private_installer` target may be adopted during
+  the first installation of Private Installer itself.
 - A declared persistent integration directory is copied from the installed
   target into staging before an update swap.
 - Directory mutations use a journal, staging directory, atomic rename, backup,
@@ -97,6 +99,9 @@ package lifecycle, state, and administrator interface contracts.
 - Startup recovers incomplete transactions before accepting new operations.
 - Integration mutations set a restart-required state until the next Home
   Assistant process.
+- Integration mutations create one persistent, fixable restart repair issue.
+  The repair survives config entry reloads, can restart Home Assistant after
+  confirmation, and clears only after a new Home Assistant process starts.
 - Plugin installs create or update their owned Lovelace module resource in
   storage mode and return the resource URL for YAML mode.
 - Removal deletes only the owned directory and resource.
@@ -111,6 +116,8 @@ package lifecycle, state, and administrator interface contracts.
 - Do not expose release URLs for private repositories.
 - Missing credentials do not remove files. They set affected records
   unavailable and create a Home Assistant repair issue.
+- Private Installer can own its repository record and update itself through
+  the same update entity and package lifecycle as other integrations.
 
 ### Interfaces
 
