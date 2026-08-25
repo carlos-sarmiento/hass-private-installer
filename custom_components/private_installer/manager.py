@@ -396,15 +396,18 @@ class PrivateInstallerManager:
             await self.hass.async_add_executor_job(
                 partial(extract_zip, content, root, strip_common_root=False)
             )
-            return resolve_integration(root, manifest, release_zip=True)
+            return await self.hass.async_add_executor_job(
+                partial(resolve_integration, root, manifest, release_zip=True)
+            )
 
         if package_type == PACKAGE_PLUGIN and version.assets:
             for filename in plugin_candidates(ref.repository, manifest):
                 if asset := self._find_asset(version, filename):
                     content = await provider.download_asset(asset)
                     root = working / "plugin"
-                    root.mkdir(parents=True, exist_ok=True)
-                    (root / filename).write_bytes(content)
+                    await self.hass.async_add_executor_job(
+                        self._write_plugin_asset, root, filename, content
+                    )
                     return ResolvedPackage(
                         source=root / filename,
                         display_name=manifest.name or ref.repository,
@@ -416,12 +419,34 @@ class PrivateInstallerManager:
         await self.hass.async_add_executor_job(
             partial(extract_zip, content, root, strip_common_root=True)
         )
+        return await self.hass.async_add_executor_job(
+            self._resolve_source_package,
+            root,
+            repository_path,
+            manifest,
+            package_type,
+            ref.repository,
+        )
+
+    @staticmethod
+    def _write_plugin_asset(root: Path, filename: str, content: bytes) -> None:
+        root.mkdir(parents=True, exist_ok=True)
+        (root / filename).write_bytes(content)
+
+    @staticmethod
+    def _resolve_source_package(
+        root: Path,
+        repository_path: str,
+        manifest: HacsManifest,
+        package_type: str,
+        repository: str,
+    ) -> ResolvedPackage:
         package_root = root.joinpath(*repository_path.split("/")) if repository_path else root
         if not package_root.is_dir() or not package_root.resolve().is_relative_to(root.resolve()):
             raise InvalidManifestError("Repository path does not exist in selected version")
         if package_type == PACKAGE_INTEGRATION:
             return resolve_integration(package_root, manifest, release_zip=False)
-        return resolve_plugin(package_root, ref.repository, manifest)
+        return resolve_plugin(package_root, repository, manifest)
 
     @staticmethod
     def _find_asset(version: ResolvedVersion, filename: str) -> dict[str, Any] | None:

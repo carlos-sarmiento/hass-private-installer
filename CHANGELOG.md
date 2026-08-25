@@ -2,6 +2,11 @@
 
 All notable project changes are documented here.
 
+## 2026.08.25
+
+- Move downloaded integration manifest reads and frontend asset writes off the
+  Home Assistant event loop.
+
 ## 2026.08.24.1
 
 - Allow Private Installer to adopt its existing manually installed component
