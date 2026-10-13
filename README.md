@@ -159,7 +159,7 @@ config entry reloads, including removal of the last managed package, and clear
 only after a new Home Assistant process starts. The sidebar restart banner
 links to the repair flow.
 
-## Supported `hacs.json` fields
+## Supported hacs.json fields
 
 `hacs.json` is optional. Its `name` field is also optional, but must be a
 non-empty string when present.
