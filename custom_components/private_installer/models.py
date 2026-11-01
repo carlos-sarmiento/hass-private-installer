@@ -71,6 +71,7 @@ class PackageRecord:
     latest_version: str
     installed_sha: str | None = None
     latest_sha: str | None = None
+    payload_sha256: str | None = None
     integration_domain: str | None = None
     resource_filename: str | None = None
     resource_url: str | None = None
@@ -83,6 +84,9 @@ class PackageRecord:
     restart_required: bool = False
     last_checked: str | None = None
     last_error: str | None = None
+    adoption_archive: str | None = None
+    adopted_by: str | None = None
+    adopted_at: str | None = None
     installed_at: str = field(default_factory=utcnow_iso)
     updated_at: str = field(default_factory=utcnow_iso)
 
@@ -117,6 +121,10 @@ class OperationResult:
     latest_version: str | None
     restart_required: bool
     resource_url: str | None
+    payload_sha256: str | None = None
+    operation: str | None = None
+    installed_sha: str | None = None
+    adoption_archive: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the result."""

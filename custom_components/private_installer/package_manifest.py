@@ -50,6 +50,9 @@ class HacsManifest:
         persistent = raw.get("persistent_directory")
         if persistent is not None and (
             not isinstance(persistent, str)
+            or not persistent
+            or "\\" in persistent
+            or any(part in {"", ".", ".."} for part in persistent.split("/"))
             or PurePosixPath(persistent).is_absolute()
             or any(part in {"", ".", ".."} for part in PurePosixPath(persistent).parts)
         ):
@@ -73,6 +76,7 @@ class ResolvedPackage:
     display_name: str
     integration_domain: str | None = None
     resource_filename: str | None = None
+    payload_sha256: str | None = None
 
 
 def _read_json(path: Path, label: str) -> dict[str, Any]:

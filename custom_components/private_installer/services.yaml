@@ -33,6 +33,48 @@ install:
       default: ""
       selector:
         text:
+adopt:
+  name: Adopt unmanaged integration
+  description: Explicitly replaces an unowned integration with a repository package, permanently retaining its full original tree. Config entries and HA storage are unchanged; restart is required.
+  fields:
+    repository_url:
+      name: Repository URL
+      required: true
+      selector:
+        text:
+    package_type:
+      name: Package type
+      required: true
+      selector:
+        select:
+          options:
+            - integration
+    channel:
+      name: Channel
+      default: release
+      selector:
+        select:
+          options:
+            - release
+            - main
+            - master
+    repository_path:
+      name: Repository path
+      default: ""
+      selector:
+        text:
+    expected_domain:
+      name: Confirm existing integration domain
+      description: Must match both the installed manifest and the repository manifest.
+      required: true
+      selector:
+        text:
+    confirm:
+      name: Confirm adoption and archive retention
+      description: Must be true. Undeclared old files are retained in the archive, not merged into active code. Review local data before adoption.
+      required: true
+      selector:
+        boolean:
 update:
   name: Update package
   description: Updates an installed package to the latest version on its configured channel.

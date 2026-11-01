@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import "./private-installer-panel";
-import type { HomeAssistant, InstallerState, OperationResult } from "./types";
+import type { AdoptionResult, HomeAssistant, InstallerState, OperationResult, ProgressEvent } from "./types";
 
 const operationResult: OperationResult = {
   operation_id: "operation-one",
@@ -52,6 +52,20 @@ const state: InstallerState = {
   restart_required: false,
 };
 
+const adoptResult: AdoptionResult = {
+  operation_id: "operation-adopt-one",
+  package_id: "one",
+  changed: true,
+  installed_version: "v2",
+  latest_version: "v2",
+  restart_required: true,
+  resource_url: null,
+  operation: "adopt",
+  installed_sha: "9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c",
+  payload_sha256: "c81e728d9a4b6f30e5d2c9a8b7f6e5d4c3b2a1908f7e6d5c4b3a2918f7e6d5c4",
+  adoption_archive: ".storage/private_installer/adoptions/operation-adopt-one/original",
+};
+
 function fakeHass(
   installerState: InstallerState = state,
   responses: Record<string, unknown> = {},
@@ -91,6 +105,50 @@ function button(panel: HTMLElement, label: string): HTMLButtonElement | undefine
   return [...(panel.shadowRoot?.querySelectorAll("button") ?? [])].find(
     (item) => item.textContent?.trim() === label,
   );
+}
+
+function adoptionForm(panel: HTMLElement): HTMLFormElement {
+  const form = panel.shadowRoot?.querySelector<HTMLFormElement>('form[aria-label="Adopt integration"]');
+  if (!form) throw new Error("Adoption form is not rendered");
+  return form;
+}
+
+interface AdoptionFields {
+  url?: string;
+  domain?: string;
+  channel?: string;
+  path?: string;
+  confirm?: boolean;
+}
+
+async function fillAdoption(panel: HTMLElement & { updateComplete: Promise<boolean> }, fields: AdoptionFields): Promise<void> {
+  const form = adoptionForm(panel);
+  const url = form.querySelector<HTMLInputElement>('input[type="url"]')!;
+  const domain = form.querySelector<HTMLInputElement>("input[pattern]")!;
+  const channel = form.querySelector<HTMLSelectElement>("select")!;
+  const path = form.querySelector<HTMLInputElement>('input[placeholder="packages/my-card"]')!;
+  const confirm = form.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  if (fields.url !== undefined) {
+    url.value = fields.url;
+    url.dispatchEvent(new Event("input"));
+  }
+  if (fields.domain !== undefined) {
+    domain.value = fields.domain;
+    domain.dispatchEvent(new Event("input"));
+  }
+  if (fields.channel !== undefined) {
+    channel.value = fields.channel;
+    channel.dispatchEvent(new Event("change"));
+  }
+  if (fields.path !== undefined) {
+    path.value = fields.path;
+    path.dispatchEvent(new Event("input"));
+  }
+  if (fields.confirm !== undefined) {
+    confirm.checked = fields.confirm;
+    confirm.dispatchEvent(new Event("change"));
+  }
+  await panel.updateComplete;
 }
 
 describe("private-installer-panel", () => {
@@ -254,5 +312,134 @@ describe("private-installer-panel", () => {
     const panel = await renderPanel(fakeHass(protectedState));
     expect(button(panel, "Protected")?.disabled).toBe(true);
     expect(panel.shadowRoot?.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("renders the adoption section with permanent-consequence warnings", async () => {
+    const panel = await renderPanel();
+    const text = panel.shadowRoot?.textContent ?? "";
+    expect(text).toContain("Adopt integration");
+    expect(text).toContain("archived permanently");
+    expect(text).toContain("persistent_directory");
+    expect(text).toContain("Config entries and other integrations' storage are unchanged.");
+    expect(text).toContain("A Home Assistant restart is required before the adopted integration runs.");
+  });
+
+  it("gates adoption on the repository, the typed domain, and confirmation", async () => {
+    const panel = await renderPanel();
+    const form = adoptionForm(panel);
+    const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(submit.disabled).toBe(true);
+    await fillAdoption(panel, { url: "https://forge.example/owner/signal-card" });
+    expect(submit.disabled).toBe(true);
+    await fillAdoption(panel, { domain: "signal_card" });
+    expect(submit.disabled).toBe(true);
+    await fillAdoption(panel, { confirm: true });
+    expect(submit.disabled).toBe(false);
+  });
+
+  it("ignores a dispatched submit without confirmation and never calls the WebSocket", async () => {
+    const hass = fakeHass();
+    const panel = await renderPanel(hass);
+    await fillAdoption(panel, {
+      url: "https://forge.example/owner/signal-card",
+      domain: "signal_card",
+    });
+    adoptionForm(panel).dispatchEvent(new SubmitEvent("submit", { cancelable: true }));
+    await settle(panel);
+    const adoptCalls = vi
+      .mocked(hass.callWS)
+      .mock.calls.filter((call) => call[0]?.type === "private_installer/adopt");
+    expect(adoptCalls).toHaveLength(0);
+    expect(panel.shadowRoot?.querySelector(".adopt-card .operation-feedback")).toBeNull();
+  });
+
+  it("submits the explicit adoption contract with confirmation", async () => {
+    const hass = fakeHass();
+    const panel = await renderPanel(hass);
+    await fillAdoption(panel, {
+      url: "https://forge.example/owner/signal-card",
+      channel: "main",
+      domain: "signal_card",
+      confirm: true,
+    });
+    adoptionForm(panel).dispatchEvent(new SubmitEvent("submit", { cancelable: true }));
+    await settle(panel);
+    expect(hass.callWS).toHaveBeenCalledWith({
+      type: "private_installer/adopt",
+      repository_url: "https://forge.example/owner/signal-card",
+      package_type: "integration",
+      channel: "main",
+      repository_path: "",
+      expected_domain: "signal_card",
+      confirm: true,
+    });
+  });
+
+  it("retains the adoption identity, archive path, digests, and restart guidance", async () => {
+    const hass = fakeHass(state, { "private_installer/adopt": adoptResult });
+    const panel = await renderPanel(hass);
+    await fillAdoption(panel, {
+      url: "https://forge.example/owner/signal-card",
+      domain: "signal_card",
+      confirm: true,
+    });
+    adoptionForm(panel).dispatchEvent(new SubmitEvent("submit", { cancelable: true }));
+    await settle(panel);
+    const result = panel.shadowRoot?.querySelector(".adopt-result");
+    expect(result?.textContent).toContain("Integration adopted");
+    expect(result?.textContent).toContain("Operation ID");
+    expect(result?.textContent).toContain("operation-adopt-one");
+    expect(result?.textContent).toContain("Installed version");
+    expect(result?.textContent).toContain(".storage/private_installer/adoptions/operation-adopt-one/original");
+    expect(result?.textContent).toContain("9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c");
+    expect(result?.textContent).toContain("c81e728d9a4b6f30e5d2c9a8b7f6e5d4c3b2a1908f7e6d5c4b3a2918f7e6d5c4");
+    expect(result?.textContent).toContain(
+      "Relative to the Home Assistant configuration directory",
+    );
+    expect(result?.textContent).toContain("Restart Home Assistant to activate the adopted integration.");
+    const domain = adoptionForm(panel).querySelector<HTMLInputElement>("input[pattern]")!;
+    expect(domain.value).toBe("");
+  });
+
+  it("routes adopt progress events beside the adoption form while pending", async () => {
+    let progress: ((event: ProgressEvent) => void) | undefined;
+    let resolveAdopt: ((result: AdoptionResult) => void) | undefined;
+    const adoptInFlight = new Promise<AdoptionResult>((resolve) => {
+      resolveAdopt = resolve;
+    });
+    const hass: HomeAssistant = {
+      language: "en",
+      callWS: vi.fn(async (command: Record<string, unknown>) => {
+        if (command.type === "private_installer/state") return state;
+        return command.type === "private_installer/adopt" ? adoptInFlight : operationResult;
+      }) as HomeAssistant["callWS"],
+      connection: {
+        subscribeMessage: vi.fn(async (callback: (event: ProgressEvent) => void) => {
+          progress = callback;
+          return () => undefined;
+        }) as HomeAssistant["connection"]["subscribeMessage"],
+      },
+    };
+    const panel = await renderPanel(hass);
+    await fillAdoption(panel, {
+      url: "https://forge.example/owner/signal-card",
+      domain: "signal_card",
+      confirm: true,
+    });
+    adoptionForm(panel).dispatchEvent(new SubmitEvent("submit", { cancelable: true }));
+    await panel.updateComplete;
+    progress?.({
+      operation_id: "operation-adopt-one",
+      package_id: "one",
+      operation: "adopt",
+      phase: "resolving",
+      progress: 40,
+      message: "Archiving original tree",
+    });
+    await panel.updateComplete;
+    const feedback = panel.shadowRoot?.querySelector(".adopt-card .operation-feedback");
+    expect(feedback?.textContent).toContain("Archiving original tree");
+    resolveAdopt?.(adoptResult);
+    await settle(panel);
   });
 });

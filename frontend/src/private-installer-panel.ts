@@ -2,6 +2,7 @@ import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 
 import type {
+  AdoptionResult,
   Channel,
   HomeAssistant,
   InstallerState,
@@ -14,6 +15,7 @@ import type {
 const EMPTY_STATE: InstallerState = { domains: [], packages: [], restart_required: false };
 const INSTALL_FEEDBACK = "install";
 const INVENTORY_FEEDBACK = "inventory";
+const ADOPT_FEEDBACK = "adopt";
 
 interface OperationFeedback {
   message: string;
@@ -40,6 +42,12 @@ export class PrivateInstallerPanel extends LitElement {
   @state() private channelSelections: Record<string, Channel> = {};
   @state() private operationFeedback: Record<string, OperationFeedback> = {};
   @state() private installResult?: OperationResult;
+  @state() private adoptRepositoryUrl = "";
+  @state() private adoptRepositoryPath = "";
+  @state() private adoptChannel: Channel = "release";
+  @state() private adoptDomain = "";
+  @state() private adoptConfirmed = false;
+  @state() private adoptResult?: AdoptionResult;
   private unsubscribeProgress?: () => void;
   private removalTrigger?: HTMLElement;
   private initializing = false;
@@ -67,8 +75,9 @@ export class PrivateInstallerPanel extends LitElement {
         this.unsubscribeProgress = await this.hass.connection.subscribeMessage<ProgressEvent>(
           (event) => {
             const key =
-              this.pendingKey === INSTALL_FEEDBACK && event.operation === "install"
-                ? INSTALL_FEEDBACK
+              (this.pendingKey === INSTALL_FEEDBACK && event.operation === "install") ||
+              (this.pendingKey === ADOPT_FEEDBACK && event.operation === "adopt")
+                ? this.pendingKey
                 : event.package_id || INVENTORY_FEEDBACK;
             this.setFeedback(key, {
               message: event.message,
@@ -166,6 +175,37 @@ export class PrivateInstallerPanel extends LitElement {
     }
   }
 
+  private get adoptionReady(): boolean {
+    return Boolean(this.adoptRepositoryUrl.trim() && this.adoptDomain.trim() && this.adoptConfirmed);
+  }
+
+  private resetAdoptionForm(): void {
+    this.adoptRepositoryUrl = "";
+    this.adoptRepositoryPath = "";
+    this.adoptChannel = "release";
+    this.adoptDomain = "";
+    this.adoptConfirmed = false;
+  }
+
+  private async adopt(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    if (!this.adoptionReady || this.pendingKey) return;
+    this.adoptResult = undefined;
+    const result = await this.run<AdoptionResult>({
+      type: "private_installer/adopt",
+      repository_url: this.adoptRepositoryUrl.trim(),
+      package_type: "integration",
+      channel: this.adoptChannel,
+      repository_path: this.adoptRepositoryPath.trim(),
+      expected_domain: this.adoptDomain.trim(),
+      confirm: true,
+    }, ADOPT_FEEDBACK, "Adoption");
+    if (result && result.operation === "adopt") {
+      this.adoptResult = result;
+      this.resetAdoptionForm();
+    }
+  }
+
   private navigateToSettings(): void {
     this.navigate("/config/integrations/integration/private_installer");
   }
@@ -226,6 +266,7 @@ export class PrivateInstallerPanel extends LitElement {
           ${this.renderFeedback(INSTALL_FEEDBACK)}
           ${this.installResult ? this.renderInstallResult(this.installResult) : nothing}
         </ha-card>
+        ${this.renderAdoptionCard()}
 
         <section class="domains" aria-labelledby="domains-title">
           <div class="section-heading"><div><h2 id="domains-title">Credential domains</h2><p>Repository access used by managed packages.</p></div><button class="text-button" @click=${this.navigateToSettings}>Manage credentials</button></div>
@@ -257,6 +298,44 @@ export class PrivateInstallerPanel extends LitElement {
 
   private renderInstallResult(result: OperationResult) {
     return html`<div class="install-result" aria-label="Installed package details"><strong>${result.changed ? "Package installed" : "Package already managed"}</strong>${this.renderCopyValue("Package ID", result.package_id, INSTALL_FEEDBACK)}${result.resource_url ? html`${this.renderCopyValue("Frontend resource URL", result.resource_url, INSTALL_FEEDBACK)}<p class="help-text">Lovelace YAML mode: copy this URL into your dashboard resource configuration as a JavaScript module.</p>` : nothing}</div>`;
+  }
+
+  private renderAdoptionCard() {
+    return html`<ha-card class="section-card adopt-card">
+      <div class="card-header"><h2>Adopt integration</h2><p>One-time administrator migration of an existing, unmanaged integration directory into Private Installer.</p></div>
+      <div class="adoption-warning" role="alert">
+        <ha-icon icon="mdi:archive-alert-outline" aria-hidden="true"></ha-icon>
+        <ul>
+          <li>The original tree is archived permanently at the returned archive path, which is retained indefinitely. There is no restore endpoint, so take a full configuration backup first.</li>
+          <li>Only repository code and the HACS-declared <code>persistent_directory</code> are active afterwards. Undeclared local files remain in the archive and are not merged into the new code.</li>
+          <li>Config entries and other integrations' storage are unchanged.</li>
+          <li>A Home Assistant restart is required before the adopted integration runs.</li>
+        </ul>
+      </div>
+      <form @submit=${this.adopt} aria-label="Adopt integration">
+        <label class="repository-field"><span>Repository URL</span><input required type="url" autocomplete="url" placeholder="https://forge.example/owner/repository" .value=${this.adoptRepositoryUrl} @input=${(event: InputEvent) => (this.adoptRepositoryUrl = (event.target as HTMLInputElement).value)} /></label>
+        <label><span>Channel</span><select .value=${this.adoptChannel} @change=${(event: Event) => (this.adoptChannel = (event.target as HTMLSelectElement).value as Channel)}><option value="release">Latest release</option><option value="main">main</option><option value="master">master</option></select></label>
+        <label><span>Existing domain</span><input required pattern="[a-z0-9_]+" placeholder="my_integration" .value=${this.adoptDomain} @input=${(event: InputEvent) => (this.adoptDomain = (event.target as HTMLInputElement).value)} /></label>
+        <label><span>Repository subpath <small>Optional</small></span><input placeholder="packages/my-card" .value=${this.adoptRepositoryPath} @input=${(event: InputEvent) => (this.adoptRepositoryPath = (event.target as HTMLInputElement).value)} /></label>
+        <label class="confirm-field"><input type="checkbox" .checked=${this.adoptConfirmed} @change=${(event: Event) => (this.adoptConfirmed = (event.target as HTMLInputElement).checked)} /><span>I have taken a full configuration backup and understand the original tree is archived permanently.</span></label>
+        <div class="form-actions"><button class="primary-button" type="submit" ?disabled=${!this.adoptionReady || Boolean(this.pendingKey)} aria-busy=${this.pendingKey === ADOPT_FEEDBACK ? "true" : "false"}>${this.pendingKey === ADOPT_FEEDBACK ? "Adopting…" : "Adopt integration"}</button></div>
+      </form>
+      ${this.renderFeedback(ADOPT_FEEDBACK)}
+      ${this.adoptResult ? this.renderAdoptionResult(this.adoptResult) : nothing}
+    </ha-card>`;
+  }
+
+  private renderAdoptionResult(result: AdoptionResult) {
+    return html`<div class="install-result adopt-result" aria-label="Adoption result">
+      <strong>Integration adopted</strong>
+      ${this.renderCopyValue("Operation ID", result.operation_id, ADOPT_FEEDBACK)}
+      ${this.renderCopyValue("Package ID", result.package_id, ADOPT_FEEDBACK)}
+      ${this.renderCopyValue("Installed version", result.installed_version ?? "unknown", ADOPT_FEEDBACK)}
+      ${result.installed_sha ? this.renderCopyValue("Installed SHA", result.installed_sha, ADOPT_FEEDBACK) : nothing}
+      ${result.payload_sha256 ? this.renderCopyValue("Payload SHA-256", result.payload_sha256, ADOPT_FEEDBACK) : nothing}
+      ${result.adoption_archive ? html`${this.renderCopyValue("Adoption archive", result.adoption_archive, ADOPT_FEEDBACK)}<p class="help-text">Relative to the Home Assistant configuration directory and retained indefinitely. Review the archive before deleting it.</p>` : nothing}
+      ${result.restart_required ? html`<p class="help-text">Restart Home Assistant to activate the adopted integration.</p>` : nothing}
+    </div>`;
   }
 
   private renderCopyValue(label: string, value: string, feedbackKey: string) {
@@ -342,7 +421,7 @@ export class PrivateInstallerPanel extends LitElement {
     .primary-button,.secondary-button,.danger-button,.danger-filled-button,.text-button,.icon-button{min-height:36px;border-radius:4px;font-weight:500}.primary-button{padding:0 18px;border:0;color:var(--text-primary-color,#fff);background:var(--accent)}.secondary-button,.danger-button{padding:0 14px;border:1px solid var(--border);color:var(--primary-text-color);background:transparent}.secondary-button{display:inline-flex;align-items:center;justify-content:center;gap:7px}.secondary-button ha-icon{--mdc-icon-size:18px}.danger-button{color:var(--error)}.danger-filled-button{padding:0 16px;border:0;color:#fff;background:var(--error)}.text-button{min-height:32px;padding:4px 8px;border:0;color:var(--accent);background:transparent}.icon-button{display:grid;place-items:center;width:36px;padding:0;border:0;color:var(--muted);background:transparent}.icon-button ha-icon{--mdc-icon-size:20px}
     .notice{display:flex;align-items:center;gap:14px;margin-bottom:20px;padding:14px 16px;border-left:4px solid;border-radius:4px;background:var(--card-background-color);box-shadow:var(--ha-card-box-shadow,0 1px 2px rgba(0,0,0,.12))}.notice.warning{border-color:var(--warning)}.notice.error{border-color:var(--error)}.notice>ha-icon{color:var(--warning)}.notice.error>ha-icon{color:var(--error)}.notice div{display:grid;flex:1;gap:3px}.notice span{color:var(--muted);font-size:14px;line-height:20px}.domains,.inventory{margin-top:32px}.section-heading{gap:16px;margin-bottom:16px}.domain-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}.domain-card{padding:16px;border:1px solid transparent;box-shadow:none}.domain-unhealthy{border-color:var(--warning)}.domain-main{display:flex;align-items:center;gap:12px}.domain-main>ha-icon{color:var(--success)}.domain-unhealthy .domain-main>ha-icon{color:var(--warning)}.domain-main div{display:grid;min-width:0;gap:2px}.domain-main strong{overflow:hidden;text-overflow:ellipsis;font-size:14px}.domain-main span,.domain-meta{color:var(--muted);font-size:12px}.domain-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:14px}.domain-action{margin-top:8px;margin-left:-8px}.domain-empty{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px;box-shadow:none}.domain-empty p{margin:0;color:var(--muted)}
     .inventory-heading{align-items:center}.filters{display:grid;grid-template-columns:minmax(220px,1fr) 180px 180px;gap:12px;margin-bottom:12px}.search-field{position:relative;display:block}.search-field ha-icon{position:absolute;top:10px;left:10px;color:var(--muted);--mdc-icon-size:20px}.search-field input{padding-left:38px}.package-list{display:grid;gap:12px}.package-card{padding:20px}.package-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}.package-identity{display:flex;align-items:center;min-width:0;gap:12px}.package-identity>ha-icon{color:var(--accent);--mdc-icon-size:28px}.package-identity span{color:var(--muted);font-size:12px}.status-chip{display:inline-flex;align-items:center;min-height:24px;padding:3px 9px;border-radius:12px;color:var(--primary-text-color);background:var(--secondary-background-color);font-size:12px;white-space:nowrap}.status-chip.success,.status-chip.current{color:var(--success);background:color-mix(in srgb,var(--success) 12%,transparent)}.status-chip.update{color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent)}.status-chip.attention{color:var(--warning);background:color-mix(in srgb,var(--warning) 12%,transparent)}.status-chip.unavailable{color:var(--error);background:color-mix(in srgb,var(--error) 12%,transparent)}.repository{overflow-wrap:anywhere;margin:12px 0 16px 40px;color:var(--muted);font-size:13px;line-height:18px}
-    .package-details{display:flex;align-items:end;justify-content:space-between;gap:16px;padding:14px 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}dl{display:grid;grid-template-columns:repeat(3,minmax(90px,1fr));gap:24px;margin:0}dl div{min-width:0}dt{color:var(--muted);font-size:11px;font-weight:500}dd{overflow:hidden;margin:4px 0 0;text-overflow:ellipsis;font-family:var(--code-font-family,monospace);font-size:13px}.last-checked{display:flex;align-items:center;gap:5px;margin:0;color:var(--muted);font-size:12px;white-space:nowrap}.last-checked ha-icon{--mdc-icon-size:16px}.identifiers{display:grid;gap:8px;margin-top:14px}.copy-row{display:flex;align-items:center;min-width:0;gap:8px;padding:8px 8px 8px 12px;border-radius:4px;background:var(--secondary-background-color)}.copy-row>div{display:grid;flex:1;min-width:0;gap:2px}.copy-row span{color:var(--muted);font-size:11px}code{overflow:hidden;text-overflow:ellipsis;color:var(--primary-text-color);font-family:var(--code-font-family,monospace);font-size:12px;white-space:nowrap}.help-text{margin:0 4px;color:var(--muted);font-size:12px;line-height:18px}.install-result{display:grid;gap:8px;margin-top:16px;padding-top:16px;border-top:1px solid var(--border)}
+    .package-details{display:flex;align-items:end;justify-content:space-between;gap:16px;padding:14px 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}dl{display:grid;grid-template-columns:repeat(3,minmax(90px,1fr));gap:24px;margin:0}dl div{min-width:0}dt{color:var(--muted);font-size:11px;font-weight:500}dd{overflow:hidden;margin:4px 0 0;text-overflow:ellipsis;font-family:var(--code-font-family,monospace);font-size:13px}.last-checked{display:flex;align-items:center;gap:5px;margin:0;color:var(--muted);font-size:12px;white-space:nowrap}.last-checked ha-icon{--mdc-icon-size:16px}.identifiers{display:grid;gap:8px;margin-top:14px}.copy-row{display:flex;align-items:center;min-width:0;gap:8px;padding:8px 8px 8px 12px;border-radius:4px;background:var(--secondary-background-color)}.copy-row>div{display:grid;flex:1;min-width:0;gap:2px}.copy-row span{color:var(--muted);font-size:11px}code{overflow:hidden;text-overflow:ellipsis;color:var(--primary-text-color);font-family:var(--code-font-family,monospace);font-size:12px;white-space:nowrap}.help-text{margin:0 4px;color:var(--muted);font-size:12px;line-height:18px}.install-result{display:grid;gap:8px;margin-top:16px;padding-top:16px;border-top:1px solid var(--border)}.adoption-warning{display:flex;align-items:flex-start;gap:12px;margin-bottom:20px;padding:14px 16px;border-left:4px solid var(--warning);border-radius:4px;background:color-mix(in srgb,var(--warning) 8%,transparent)}.adoption-warning>ha-icon{flex:0 0 auto;margin-top:1px;color:var(--warning);--mdc-icon-size:22px}.adoption-warning ul{margin:0;padding-left:20px;display:grid;gap:5px;font-size:13px;line-height:19px;color:var(--primary-text-color)}.confirm-field{grid-column:1/-1;display:flex;align-items:flex-start;gap:10px;min-height:0;font-size:13px;line-height:19px;color:var(--primary-text-color)}.confirm-field input{flex:0 0 auto;width:18px;min-height:18px;margin:2px 0 0}.confirm-field span{font-size:13px;font-weight:400;color:var(--primary-text-color)}
     .operation-feedback,.package-error{display:flex;align-items:flex-start;gap:9px;margin-top:12px;padding:10px 12px;border-radius:4px;font-size:13px;line-height:18px}.operation-feedback{color:var(--primary-text-color);background:var(--secondary-background-color)}.operation-feedback.error,.package-error{color:var(--error);background:color-mix(in srgb,var(--error) 9%,transparent)}.operation-feedback.success{color:var(--success);background:color-mix(in srgb,var(--success) 9%,transparent)}.operation-feedback>ha-icon,.package-error>ha-icon{flex:0 0 auto;--mdc-icon-size:19px}.operation-feedback>div{display:grid;flex:1;gap:4px}.operation-feedback time{font-size:11px;opacity:.8}progress{width:100%;height:4px;accent-color:var(--accent)}.channel-control{display:grid;grid-template-columns:minmax(180px,1fr) auto;gap:12px;align-items:end;margin-top:16px}.package-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;padding-top:16px;border-top:1px solid var(--border)}.empty-state{display:grid;place-items:center;padding:48px 20px;text-align:center;box-shadow:none}.empty-state ha-icon{margin-bottom:12px;color:var(--muted);--mdc-icon-size:36px}.empty-state h3{margin-bottom:4px}.empty-state p{margin-bottom:0;color:var(--muted)}
     .dialog-backdrop{position:fixed;inset:0;z-index:100;display:grid;place-items:center;padding:20px;background:rgba(0,0,0,.56)}.dialog{width:min(520px,100%);max-height:calc(100vh - 40px);overflow:auto;padding:24px;border-radius:var(--ha-card-border-radius,12px);color:var(--primary-text-color);background:var(--card-background-color);box-shadow:var(--ha-card-box-shadow,0 8px 24px rgba(0,0,0,.28))}.dialog-title{display:flex;align-items:center;gap:12px}.dialog-title ha-icon{color:var(--error);--mdc-icon-size:28px}.dialog-title h2{margin:0}.dialog>p{margin:16px 0;color:var(--muted);font-size:14px;line-height:21px}.configured-warning{display:grid;gap:5px;padding:12px;border-left:4px solid var(--warning);border-radius:4px;background:color-mix(in srgb,var(--warning) 10%,transparent);font-size:13px;line-height:19px}.configured-warning .text-button{justify-self:start;margin-left:-8px}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:24px}.visually-hidden{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
     @media(max-width:850px){form{grid-template-columns:1fr 1fr}.repository-field{grid-column:1/-1}.filters{grid-template-columns:1fr 1fr}.search-field{grid-column:1/-1}.package-details{align-items:flex-start;flex-direction:column}}

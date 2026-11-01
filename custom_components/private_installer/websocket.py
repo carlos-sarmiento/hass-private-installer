@@ -40,6 +40,18 @@ def async_register_websocket(hass: HomeAssistant, manager: PrivateInstallerManag
                     msg["repository_path"],
                 )
                 result = result.to_dict()
+            elif operation == "adopt":
+                result = (
+                    await manager.async_adopt(
+                        msg["repository_url"],
+                        msg["package_type"],
+                        msg["channel"],
+                        msg["repository_path"],
+                        expected_domain=msg["expected_domain"],
+                        confirm=msg["confirm"],
+                        actor_id=connection.user.id,
+                    )
+                ).to_dict()
             elif operation == "update":
                 result = (await manager.async_update(msg["package_id"])).to_dict()
             elif operation == "change_channel":
@@ -74,6 +86,24 @@ def async_register_websocket(hass: HomeAssistant, manager: PrivateInstallerManag
         msg: dict[str, Any],
     ) -> None:
         await run_operation(connection, msg, "install")
+
+    @websocket_api.require_admin
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): f"{DOMAIN}/adopt",
+            vol.Required("repository_url"): str,
+            vol.Required("package_type"): vol.In(["integration"]),
+            vol.Optional("channel", default="release"): vol.In(CHANNELS),
+            vol.Optional("repository_path", default=""): str,
+            vol.Required("expected_domain"): str,
+            vol.Required("confirm"): vol.All(bool, True),
+        }
+    )
+    @websocket_api.async_response
+    async def adopt(
+        _hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+    ) -> None:
+        await run_operation(connection, msg, "adopt")
 
     def package_command(name: str) -> Any:
         @websocket_api.require_admin
@@ -154,6 +184,7 @@ def async_register_websocket(hass: HomeAssistant, manager: PrivateInstallerManag
     for command in (
         state,
         install,
+        adopt,
         update,
         change_channel,
         remove,

@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import shutil
+import stat
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -58,6 +62,7 @@ from .models import (
     utcnow_iso,
 )
 from .package_manifest import (
+    DOMAIN_PATTERN,
     HacsManifest,
     ResolvedPackage,
     plugin_candidates,
@@ -67,7 +72,7 @@ from .package_manifest import (
 )
 from .providers import ProviderClient, RepositoryMetadata, create_provider
 from .store import PackageStore
-from .transaction import DirectoryTransaction, recover_transactions
+from .transaction import DirectoryTransaction, acknowledge_recovery, recover_transactions
 from .urls import normalize_repository_path, parse_repository_url
 
 LOGGER = logging.getLogger(__name__)
@@ -111,10 +116,13 @@ class PrivateInstallerManager:
             recover_transactions,
             self.journal_directory,
             (self.component_directory, self.plugin_directory),
+            True,
         )
         for metadata in restored:
             package_id = metadata.get("package_id")
             previous = metadata.get("previous_record")
+            if "previous_restart_required" in metadata:
+                self.store.restart_required = metadata["previous_restart_required"]
             if not isinstance(package_id, str):
                 continue
             if isinstance(previous, dict):
@@ -126,6 +134,7 @@ class PrivateInstallerManager:
         self._load_credentials()
         self._reconcile_credentials()
         await self.store.async_save(self.process_marker)
+        await self.hass.async_add_executor_job(acknowledge_recovery, self.journal_directory)
         await self.frontend.async_setup()
         self._unsub_interval = async_track_time_interval(
             self.hass, self._scheduled_refresh, UPDATE_INTERVAL
@@ -249,6 +258,58 @@ class PrivateInstallerManager:
             is_update=True,
         )
 
+    @staticmethod
+    async def _await_io(work: Awaitable[Any]) -> Any:
+        """Do not race executor/storage work against cancellation rollback."""
+        future = asyncio.ensure_future(work)
+        try:
+            return await asyncio.shield(future)
+        except asyncio.CancelledError:
+            # Executor jobs cannot be cancelled once running. Join before undoing.
+            await future
+            raise
+
+    async def async_adopt(
+        self,
+        repository_url: str,
+        package_type: str,
+        channel: str = "release",
+        repository_path: str = "",
+        *,
+        expected_domain: str,
+        confirm: bool,
+        actor_id: str | None = None,
+    ) -> OperationResult:
+        """Explicitly replace an unowned integration, retaining its original tree."""
+        if confirm is not True:
+            raise InvalidManifestError("Adoption requires explicit confirmation")
+        if package_type != PACKAGE_INTEGRATION:
+            raise InvalidManifestError("Only integration adoption is supported")
+        if not DOMAIN_PATTERN.fullmatch(expected_domain) or expected_domain == DOMAIN:
+            raise InvalidManifestError("Invalid adoption domain")
+        if any(
+            path.is_symlink()
+            for path in (
+                self.component_directory,
+                self.component_directory / expected_domain,
+                self.state_directory.parent,
+                self.state_directory,
+                self.work_directory,
+                self.journal_directory,
+                self.state_directory / "adoptions",
+            )
+        ):
+            raise InvalidManifestError("Adoption rejects symlinked package or state paths")
+        return await self._async_install(
+            repository_url,
+            package_type,
+            channel,
+            repository_path,
+            is_update=False,
+            adoption_domain=expected_domain,
+            actor_id=actor_id,
+        )
+
     async def _async_install(
         self,
         repository_url: str,
@@ -257,6 +318,8 @@ class PrivateInstallerManager:
         repository_path: str,
         *,
         is_update: bool,
+        adoption_domain: str | None = None,
+        actor_id: str | None = None,
     ) -> OperationResult:
         repository_path = normalize_repository_path(repository_path)
         ref, credential = parse_repository_url(repository_url, list(self.credentials.values()))
@@ -264,6 +327,8 @@ class PrivateInstallerManager:
             ref.provider, ref.base_url, ref.full_name, package_type, repository_path
         )
         existing = self.store.packages.get(package_id)
+        if adoption_domain and existing:
+            raise TargetCollisionError("Package already managed; use update")
         if existing and existing.channel != channel and not is_update:
             raise ChannelMismatchError("Remove the package before changing its channel")
         if existing and not is_update:
@@ -278,6 +343,15 @@ class PrivateInstallerManager:
         )
         operation_id = uuid.uuid4().hex
         async with self._mutation_lock:
+            if any(self.journal_directory.glob("*.json")):
+                raise StorageError(
+                    "Pending transaction recovery; reload Private Installer before another mutation"
+                )
+            existing = self.store.packages.get(package_id)
+            if adoption_domain and existing:
+                raise TargetCollisionError("Package already managed; use update")
+            if adoption_domain:
+                operation = "adopt"
             self._progress(operation_id, package_id, operation, "queued", 0, "Operation queued")
             provider = create_provider(self.session, credential)
             working = self.work_directory / operation_id
@@ -285,7 +359,9 @@ class PrivateInstallerManager:
                 await self.hass.async_add_executor_job(shutil.rmtree, working)
             working.mkdir(parents=True, exist_ok=True)
             try:
-                self._progress(operation_id, package_id, operation, "resolving", 10, "Resolving repository")
+                self._progress(
+                    operation_id, package_id, operation, "resolving", 10, "Resolving repository"
+                )
                 metadata = await provider.repository(ref)
                 version = await provider.resolve_version(ref, channel)
                 if (
@@ -302,30 +378,51 @@ class PrivateInstallerManager:
                     return self._result(operation_id, existing, changed=False)
 
                 manifest_path = f"{repository_path}/hacs.json" if repository_path else "hacs.json"
-                hacs_content = await provider.get_file(ref, manifest_path, version.ref)
+                hacs_content = await provider.get_file(
+                    ref, manifest_path, version.full_sha or version.ref
+                )
                 manifest = HacsManifest.parse(hacs_content)
                 validate_manifest_rules(manifest, package_type, channel)
                 self._validate_home_assistant(manifest)
 
-                self._progress(operation_id, package_id, operation, "downloading", 30, "Downloading package")
+                self._progress(
+                    operation_id, package_id, operation, "downloading", 30, "Downloading package"
+                )
                 resolved = await self._download_and_resolve(
-                    provider, ref, metadata, version, manifest, package_type, repository_path, working
+                    provider,
+                    ref,
+                    metadata,
+                    version,
+                    manifest,
+                    package_type,
+                    repository_path,
+                    working,
                 )
                 target = self._target_for(package_type, package_id, resolved)
-                if target.exists() and (
-                    (
-                        existing is None
-                        and not self._is_self_install_target(package_type, resolved, target)
+                if adoption_domain:
+                    await self.hass.async_add_executor_job(
+                        self._validate_adoption, target, resolved, adoption_domain
                     )
-                    or (
-                        existing is not None
-                        and Path(existing.target_path)
-                        != target.relative_to(self.config_directory)
+                if (
+                    not adoption_domain
+                    and target.exists()
+                    and (
+                        (
+                            existing is None
+                            and not self._is_self_install_target(package_type, resolved, target)
+                        )
+                        or (
+                            existing is not None
+                            and Path(existing.target_path)
+                            != target.relative_to(self.config_directory)
+                        )
                     )
                 ):
                     raise TargetCollisionError(f"Target already exists: {target}")
 
-                self._progress(operation_id, package_id, operation, "validating", 50, "Validating package")
+                self._progress(
+                    operation_id, package_id, operation, "validating", 50, "Validating package"
+                )
                 staging = target.parent / f".{target.name}.{operation_id}.staging"
                 await self.hass.async_add_executor_job(
                     self._prepare_staging, resolved.source, staging, target, manifest
@@ -351,6 +448,14 @@ class PrivateInstallerManager:
                     resource_url,
                     existing,
                 )
+                if adoption_domain:
+                    record.adoption_archive = str(
+                        (
+                            self.state_directory / "adoptions" / operation_id / "original"
+                        ).relative_to(self.config_directory)
+                    )
+                    record.adopted_by = actor_id
+                    record.adopted_at = utcnow_iso()
                 transaction = DirectoryTransaction(
                     operation_id,
                     target,
@@ -359,41 +464,75 @@ class PrivateInstallerManager:
                     {
                         "package_id": package_id,
                         "previous_record": existing.to_dict() if existing else None,
+                        "previous_restart_required": self.store.restart_required,
+                        "operation": operation,
+                        "actor_id": actor_id,
+                        "record": record.to_dict(),
                     },
                 )
-                await self.hass.async_add_executor_job(transaction.begin)
+                if adoption_domain:
+                    transaction.archive = self.config_directory / record.adoption_archive
+                await self._await_io(self.hass.async_add_executor_job(transaction.begin))
                 previous_restart_required = self.store.restart_required
                 try:
-                    self._progress(operation_id, package_id, operation, "installing", 70, "Installing files")
-                    await self.hass.async_add_executor_job(transaction.swap)
-                    self._progress(operation_id, package_id, operation, "registering", 90, "Registering package")
+                    self._progress(
+                        operation_id, package_id, operation, "installing", 70, "Installing files"
+                    )
+                    if adoption_domain:
+
+                        def swap_adoption() -> None:
+                            self._validate_adoption(target, resolved, adoption_domain)
+                            transaction.swap()
+
+                        await self._await_io(self.hass.async_add_executor_job(swap_adoption))
+                    else:
+                        await self._await_io(self.hass.async_add_executor_job(transaction.swap))
+                    self._progress(
+                        operation_id,
+                        package_id,
+                        operation,
+                        "registering",
+                        90,
+                        "Registering package",
+                    )
                     if package_type == PACKAGE_PLUGIN and resource_url:
                         await self.frontend.async_set_resource(package_id, resource_url)
                     self.store.packages[package_id] = record
                     if package_type == PACKAGE_INTEGRATION:
                         self.store.restart_required = True
-                    await self.store.async_save(self.process_marker)
-                    await self.hass.async_add_executor_job(transaction.commit)
-                except Exception:
-                    await self.hass.async_add_executor_job(transaction.rollback)
+                    await self._await_io(self.store.async_save(self.process_marker))
+                    await self._await_io(self.hass.async_add_executor_job(transaction.commit))
+                except BaseException:
+                    if transaction.committed:
+                        raise
+                    await self._await_io(
+                        self.hass.async_add_executor_job(transaction.rollback, False)
+                    )
                     if existing:
                         self.store.packages[package_id] = existing
                         if existing.package_type == PACKAGE_PLUGIN and existing.resource_url:
-                            await self.frontend.async_set_resource(package_id, existing.resource_url)
+                            await self.frontend.async_set_resource(
+                                package_id, existing.resource_url
+                            )
                     else:
                         self.store.packages.pop(package_id, None)
                         if package_type == PACKAGE_PLUGIN:
                             await self.frontend.async_remove_resource(package_id)
                     self.store.restart_required = previous_restart_required
-                    await self.store.async_save(self.process_marker)
+                    await self._await_io(self.store.async_save(self.process_marker))
+                    await self._await_io(
+                        self.hass.async_add_executor_job(transaction.finish_rollback)
+                    )
                     raise
 
                 if package_type == PACKAGE_INTEGRATION:
                     self._create_restart_issue()
 
-                self._progress(operation_id, package_id, operation, "complete", 100, "Operation complete")
+                self._progress(
+                    operation_id, package_id, operation, "complete", 100, "Operation complete"
+                )
                 self._notify("updated" if existing else "added", package_id)
-                return self._result(operation_id, record, changed=True)
+                return self._result(operation_id, record, changed=True, operation=operation)
             except PrivateInstallerError as err:
                 self._progress(operation_id, package_id, operation, "failed", 0, str(err))
                 raise
@@ -426,9 +565,10 @@ class PrivateInstallerManager:
             await self.hass.async_add_executor_job(
                 partial(extract_zip, content, root, strip_common_root=False)
             )
-            return await self.hass.async_add_executor_job(
+            resolved = await self.hass.async_add_executor_job(
                 partial(resolve_integration, root, manifest, release_zip=True)
             )
+            return replace(resolved, payload_sha256=hashlib.sha256(content).hexdigest())
 
         if package_type == PACKAGE_PLUGIN and version.assets:
             for filename in plugin_candidates(ref.repository, manifest):
@@ -442,14 +582,15 @@ class PrivateInstallerManager:
                         source=root / filename,
                         display_name=manifest.name or ref.repository,
                         resource_filename=filename,
+                        payload_sha256=hashlib.sha256(content).hexdigest(),
                     )
 
-        content = await provider.download_source(ref, version.ref)
+        content = await provider.download_source(ref, version.full_sha or version.ref)
         root = working / "repository"
         await self.hass.async_add_executor_job(
             partial(extract_zip, content, root, strip_common_root=True)
         )
-        return await self.hass.async_add_executor_job(
+        resolved = await self.hass.async_add_executor_job(
             self._resolve_source_package,
             root,
             repository_path,
@@ -457,6 +598,7 @@ class PrivateInstallerManager:
             package_type,
             ref.repository,
         )
+        return replace(resolved, payload_sha256=hashlib.sha256(content).hexdigest())
 
     @staticmethod
     def _write_plugin_asset(root: Path, filename: str, content: bytes) -> None:
@@ -482,6 +624,44 @@ class PrivateInstallerManager:
     def _find_asset(version: ResolvedVersion, filename: str) -> dict[str, Any] | None:
         return next((asset for asset in version.assets if asset.get("name") == filename), None)
 
+    def _validate_adoption(self, target: Path, resolved: ResolvedPackage, domain: str) -> None:
+        if resolved.integration_domain != domain:
+            raise InvalidManifestError("Repository domain does not match confirmed domain")
+        if (
+            any(
+                path.is_symlink()
+                for path in (
+                    target.parent,
+                    target,
+                    self.state_directory.parent,
+                    self.state_directory,
+                    self.state_directory / "adoptions",
+                )
+            )
+            or not target.is_dir()
+        ):
+            raise TargetCollisionError("Adoption requires a real existing integration directory")
+        relative = str(target.relative_to(self.config_directory))
+        if any(
+            Path(record.target_path) == Path(relative) or record.integration_domain == domain
+            for record in self.store.packages.values()
+        ):
+            raise TargetCollisionError("Integration target is already owned by another package")
+        for path in (target, *target.rglob("*")):
+            mode = path.lstat().st_mode
+            if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                raise InvalidManifestError("Adoption rejects symlinks and special files")
+        try:
+            old = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError) as err:
+            raise InvalidManifestError("Existing manifest.json is invalid") from err
+        if (
+            not isinstance(old, dict)
+            or old.get("domain") != domain
+            or any(not isinstance(old.get(key), str) or not old[key] for key in ("name", "version"))
+        ):
+            raise InvalidManifestError("Existing manifest does not match confirmed integration")
+
     @staticmethod
     def _prepare_staging(
         source: Path,
@@ -498,6 +678,9 @@ class PrivateInstallerManager:
             shutil.copy2(source, staging / source.name)
         persistent = manifest.persistent_directory
         if persistent and target.is_dir() and (target / persistent).exists():
+            for path in (target / persistent, *(target / persistent).rglob("*")):
+                if path.is_symlink():
+                    raise InvalidManifestError("Persistent data contains a symlink")
             destination = staging / persistent
             if destination.exists():
                 shutil.rmtree(destination)
@@ -538,6 +721,7 @@ class PrivateInstallerManager:
             latest_version=version.display_version,
             installed_sha=version.full_sha,
             latest_sha=version.full_sha,
+            payload_sha256=resolved.payload_sha256,
             integration_domain=resolved.integration_domain,
             resource_filename=resolved.resource_filename,
             resource_url=resource_url,
@@ -552,6 +736,9 @@ class PrivateInstallerManager:
             last_error=None,
             installed_at=existing.installed_at if existing else now,
             updated_at=now,
+            adoption_archive=existing.adoption_archive if existing else None,
+            adopted_by=existing.adopted_by if existing else None,
+            adopted_at=existing.adopted_at if existing else None,
         )
 
     async def async_refresh(self, package_id: str | None = None) -> dict[str, int]:
@@ -626,6 +813,10 @@ class PrivateInstallerManager:
             )
         operation_id = uuid.uuid4().hex
         async with self._mutation_lock:
+            if any(self.journal_directory.glob("*.json")):
+                raise StorageError(
+                    "Pending transaction recovery; reload Private Installer before another mutation"
+                )
             target = self._target(record)
             staging = target.parent / f".{target.name}.{operation_id}.staging"
             staging.mkdir(parents=True, exist_ok=False)
@@ -634,29 +825,38 @@ class PrivateInstallerManager:
                 target,
                 staging,
                 self.journal_directory,
-                {"package_id": package_id, "previous_record": record.to_dict()},
+                {
+                    "package_id": package_id,
+                    "previous_record": record.to_dict(),
+                    "previous_restart_required": self.store.restart_required,
+                },
             )
-            await self.hass.async_add_executor_job(transaction.begin)
+            await self._await_io(self.hass.async_add_executor_job(transaction.begin))
             previous_restart_required = self.store.restart_required
             try:
-                self._progress(operation_id, package_id, "remove", "installing", 70, "Removing files")
-                await self.hass.async_add_executor_job(transaction.swap)
+                self._progress(
+                    operation_id, package_id, "remove", "installing", 70, "Removing files"
+                )
+                await self._await_io(self.hass.async_add_executor_job(transaction.swap))
                 if target.exists():
-                    await self.hass.async_add_executor_job(shutil.rmtree, target)
+                    await self._await_io(self.hass.async_add_executor_job(shutil.rmtree, target))
                 if record.package_type == PACKAGE_PLUGIN:
                     await self.frontend.async_remove_resource(package_id)
                 self.store.packages.pop(package_id)
                 if record.package_type == PACKAGE_INTEGRATION:
                     self.store.restart_required = True
-                await self.store.async_save(self.process_marker)
-                await self.hass.async_add_executor_job(transaction.commit)
-            except Exception:
-                await self.hass.async_add_executor_job(transaction.rollback)
+                await self._await_io(self.store.async_save(self.process_marker))
+                await self._await_io(self.hass.async_add_executor_job(transaction.commit))
+            except BaseException:
+                if transaction.committed:
+                    raise
+                await self._await_io(self.hass.async_add_executor_job(transaction.rollback, False))
                 self.store.packages[package_id] = record
                 if record.package_type == PACKAGE_PLUGIN and record.resource_url:
                     await self.frontend.async_set_resource(package_id, record.resource_url)
                 self.store.restart_required = previous_restart_required
-                await self.store.async_save(self.process_marker)
+                await self._await_io(self.store.async_save(self.process_marker))
+                await self._await_io(self.hass.async_add_executor_job(transaction.finish_rollback))
                 raise
             restart = record.package_type == PACKAGE_INTEGRATION
             if restart:
@@ -682,18 +882,20 @@ class PrivateInstallerManager:
                 "base_url": credential.base_url,
                 "status": "ready",
                 "installed_count": sum(
-                    record.base_url == credential.base_url for record in self.store.packages.values()
+                    record.base_url == credential.base_url
+                    for record in self.store.packages.values()
                 ),
             }
             for credential in sorted(self.credentials.values(), key=lambda item: item.base_url)
         ]
         packages = []
-        for record in sorted(self.store.packages.values(), key=lambda item: item.display_name.casefold()):
+        for record in sorted(
+            self.store.packages.values(), key=lambda item: item.display_name.casefold()
+        ):
             data = record.to_dict()
             data["update_available"] = record.update_available
             data["can_remove"] = not (
-                record.package_type == PACKAGE_INTEGRATION
-                and record.integration_domain == DOMAIN
+                record.package_type == PACKAGE_INTEGRATION and record.integration_domain == DOMAIN
             )
             config_entry_count = (
                 len(self.hass.config_entries.async_entries(record.integration_domain))
@@ -711,9 +913,7 @@ class PrivateInstallerManager:
             "restart_required": self.store.restart_required,
         }
 
-    def _target_for(
-        self, package_type: str, package_id: str, resolved: ResolvedPackage
-    ) -> Path:
+    def _target_for(self, package_type: str, package_id: str, resolved: ResolvedPackage) -> Path:
         if package_type == PACKAGE_INTEGRATION:
             if not resolved.integration_domain:
                 raise InvalidManifestError("Integration domain was not resolved")
@@ -749,7 +949,9 @@ class PrivateInstallerManager:
             )
 
     @staticmethod
-    def _result(operation_id: str, record: PackageRecord, *, changed: bool) -> OperationResult:
+    def _result(
+        operation_id: str, record: PackageRecord, *, changed: bool, operation: str | None = None
+    ) -> OperationResult:
         return OperationResult(
             operation_id=operation_id,
             package_id=record.package_id,
@@ -758,6 +960,10 @@ class PrivateInstallerManager:
             latest_version=record.latest_version,
             restart_required=record.restart_required,
             resource_url=record.resource_url,
+            operation=operation,
+            installed_sha=record.installed_sha,
+            payload_sha256=record.payload_sha256,
+            adoption_archive=record.adoption_archive,
         )
 
     @staticmethod

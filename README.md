@@ -118,10 +118,74 @@ Private Installer validates `manifest.json`, installs into
 repair issue after an install, update, or removal requires a restart. The
 repair flow can restart Home Assistant after confirmation.
 
-Private Installer never overwrites an existing target that it does not own.
-The only exception is its exact
+Normal install never overwrites an existing target that it does not own.
+Its existing self-management exception is limited to the exact
 `<config>/custom_components/private_installer` directory, which it may adopt
 during its first self-install.
+
+### Explicit adoption of an unmanaged integration
+
+Adoption is an administrator-only migration, not an install collision bypass.
+Take a full Home Assistant configuration backup first, including integration
+storage and the existing component. In the sidebar choose **Adopt integration**
+and enter the existing domain, or call `private_installer.adopt` with response
+data enabled and these service data fields:
+
+```yaml
+repository_url: https://forgejo.example.com/OWNER/REPOSITORY
+package_type: integration
+channel: release
+expected_domain: your_integration_domain
+confirm: true
+```
+
+The confirmed domain must match both existing and downloaded manifests. The
+existing target must be a real, unowned integration directory; symlinks,
+special files, already managed packages, other owners, and frontend adoption
+are rejected. Normal install continues to reject unmanaged collisions.
+
+Adoption retains the complete original directory (including manifest, hidden
+files, and locally unique files) at the returned `adoption_archive` path,
+relative to the Home Assistant configuration directory. It is stored under
+`.storage/private_installer/adoptions/<operation_id>/original`, alongside an
+`audit.json` recording repository/package identity, selected version/SHA when
+provided, actual operation time, and the initiating HA user ID (or null for a
+system-originated service). No credentials are recorded. The response includes
+`operation: adopt`, package ID, version, installed commit SHA (null when
+unavailable), `payload_sha256` of the exact downloaded ZIP/asset, archive path,
+and restart requirement. Branch source downloads use the resolved immutable
+commit SHA rather than a moving branch name.
+
+Failed attempts retain audit-only directories with `outcome: rolled_back`;
+successful attempts record `outcome: committed`. Invalid recovery journals are
+retained with an `.invalid` suffix and logged, without touching their referenced
+data. A recovery I/O failure blocks integration setup and leaves its journal
+for retry after the filesystem/storage problem is resolved.
+
+The archive is retained indefinitely, including across updates and package
+removal; there is no automatic pruning or restore endpoint. Do not delete it
+until you have independently verified any unique files are unnecessary and
+have another backup. Review the archive before removing any retained data.
+
+The new active tree contains repository code, plus the existing HACS-declared
+`persistent_directory` copied into place. Undeclared local files/data remain
+in the original archive; they are NOT silently merged into new executable
+code. If an integration needs undeclared local data in its active tree, stop
+and resolve that data contract before adoption. Adoption never removes or
+re-adds config entries and does not modify other HA/integration storage. It
+does not reload the running integration; a Home Assistant restart is required.
+Quiesce integrations that write inside their code directory before adoption,
+or use a maintenance window: concurrent writes by integration code are not
+transactionally coordinated with the installer.
+
+A failed or interrupted adoption restores the original unowned tree and
+ownership metadata before journal recovery is acknowledged. A successful
+adoption is a committed installation: to roll it back, stop Home Assistant
+and restore the full pre-adoption configuration backup, then start HA again.
+This also restores ownership and any data migrations made after restart.
+Do not remove/re-add integration entries or hand-edit installer storage.
+The retained original is available for inspection/data recovery, but is not
+by itself a full HA database/configuration rollback.
 
 ### Frontend plugins
 

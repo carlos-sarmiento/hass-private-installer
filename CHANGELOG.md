@@ -2,6 +2,15 @@
 
 All notable project changes are documented here.
 
+## 2026.11.01
+
+- Add separate administrator-confirmed adoption of unowned integrations with
+  permanent complete original archives, audit provenance, and restart feedback.
+- Keep normal install collision protection; reject invalid domains, manifests,
+  other owners, symlinks, and unsupported frontend adoption.
+- Recover pre-swap crashes without deleting untouched originals and retain
+  recovery journals until ownership restoration is durably persisted.
+
 ## 2026.08.25.1
 
 - Rebuilt the sidebar as a native Home Assistant management surface with

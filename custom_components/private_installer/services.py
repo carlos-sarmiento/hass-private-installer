@@ -14,6 +14,7 @@ from .const import CHANNELS, DOMAIN, PACKAGE_TYPES
 from .exceptions import PrivateInstallerError
 from .manager import PrivateInstallerManager
 
+SERVICE_ADOPT = "adopt"
 SERVICE_INSTALL = "install"
 SERVICE_UPDATE = "update"
 SERVICE_CHANGE_CHANNEL = "change_channel"
@@ -26,6 +27,13 @@ INSTALL_SCHEMA = vol.Schema(
         vol.Required("package_type"): vol.In(PACKAGE_TYPES),
         vol.Optional("channel", default="release"): vol.In(CHANNELS),
         vol.Optional("repository_path", default=""): cv.string,
+    }
+)
+ADOPT_SCHEMA = INSTALL_SCHEMA.extend(
+    {
+        vol.Required("package_type"): vol.In(["integration"]),
+        vol.Required("expected_domain"): cv.string,
+        vol.Required("confirm"): vol.All(bool, True),
     }
 )
 PACKAGE_SCHEMA = vol.Schema({vol.Required("package_id"): cv.string})
@@ -54,6 +62,13 @@ def async_register_services(hass: HomeAssistant, manager: PrivateInstallerManage
     async def install(call: ServiceCall) -> dict[str, Any]:
         try:
             result = await manager.async_install(**call.data)
+        except PrivateInstallerError as err:
+            raise _error(err) from err
+        return result.to_dict()
+
+    async def adopt(call: ServiceCall) -> dict[str, Any]:
+        try:
+            result = await manager.async_adopt(**call.data, actor_id=call.context.user_id)
         except PrivateInstallerError as err:
             raise _error(err) from err
         return result.to_dict()
@@ -91,6 +106,7 @@ def async_register_services(hass: HomeAssistant, manager: PrivateInstallerManage
 
     for name, handler, schema in (
         (SERVICE_INSTALL, install, INSTALL_SCHEMA),
+        (SERVICE_ADOPT, adopt, ADOPT_SCHEMA),
         (SERVICE_UPDATE, update, PACKAGE_SCHEMA),
         (SERVICE_CHANGE_CHANNEL, change_channel, CHANGE_CHANNEL_SCHEMA),
         (SERVICE_REMOVE, remove, REMOVE_SCHEMA),
@@ -110,6 +126,7 @@ def async_unregister_services(hass: HomeAssistant) -> None:
     """Remove all integration services."""
     for name in (
         SERVICE_INSTALL,
+        SERVICE_ADOPT,
         SERVICE_UPDATE,
         SERVICE_CHANGE_CHANNEL,
         SERVICE_REMOVE,

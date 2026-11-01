@@ -60,6 +60,20 @@ export interface OperationResult {
   resource_url: string | null;
 }
 
+export interface AdoptionResult {
+  operation_id: string;
+  package_id: string;
+  changed: boolean;
+  installed_version: string | null;
+  latest_version: string | null;
+  restart_required: boolean;
+  resource_url: string | null;
+  operation: string;
+  installed_sha: string | null;
+  payload_sha256: string | null;
+  adoption_archive: string | null;
+}
+
 export interface ProgressEvent {
   operation_id: string;
   package_id: string;
