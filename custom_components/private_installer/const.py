@@ -5,6 +5,8 @@ from typing import Final
 
 DOMAIN: Final = "private_installer"
 RESTART_ISSUE_ID: Final = "restart_required"
+REQUIREMENTS_ISSUE_PREFIX: Final = "requirements_failed_"
+REQUIREMENTS_DIRECTORY: Final = "requirements"
 PLATFORMS: Final = ["update"]
 
 STORE_KEY: Final = f"{DOMAIN}.repositories"

@@ -1,6 +1,6 @@
 [project]
 name = "hass-private-installer"
-version = "2026.11.01"
+version = "2026.11.27"
 description = "Install private Home Assistant integrations and frontend plugins from GitHub and Forgejo"
 requires-python = ">=3.14.2"
 dependencies = [

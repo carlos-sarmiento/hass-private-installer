@@ -163,6 +163,8 @@ def manager(tmp_path: Path) -> PrivateInstallerManager:
     instance.state_directory = tmp_path / ".storage" / "private_installer"
     instance.work_directory = instance.state_directory / "work"
     instance.journal_directory = instance.state_directory / "operations"
+    instance.requirements_directory = instance.state_directory / "requirements"
+    instance.requirements_runner = MagicMock(side_effect=AssertionError("unexpected tool run"))
     instance.component_directory.mkdir(parents=True)
     instance.plugin_directory.mkdir(parents=True)
     instance.store = FakeStore()  # type: ignore[assignment]
@@ -173,6 +175,8 @@ def manager(tmp_path: Path) -> PrivateInstallerManager:
     instance._mutation_lock = asyncio.Lock()
     instance.process_marker = "process-marker"
     instance._create_restart_issue = MagicMock()
+    instance._create_requirements_issue = MagicMock()
+    instance._clear_requirements_issue = MagicMock()
     return instance
 
 

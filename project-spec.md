@@ -104,7 +104,23 @@ package lifecycle, state, and administrator interface contracts.
   confirmation, and clears only after a new Home Assistant process starts.
 - Plugin installs create or update their owned Lovelace module resource in
   storage mode and return the resource URL for YAML mode.
-- Removal deletes only the owned directory and resource.
+- Removal deletes only the owned directory and resource, and an integration's
+  offline requirements directory.
+- Integration install and update prepare offline requirements: requirements
+  the running image does not satisfy are built into a per-package wheel cache
+  and installed into an interpreter-specific site directory under
+  `.storage/private_installer/requirements`. Direct-URL requirements in the
+  installed manifest are rewritten to the built `name==version`, and the
+  manifest gains a `private_installer` dependency. A preparation failure fails
+  the operation without changing files.
+- Component setup appends committed site directories to the end of
+  `sys.path`, rebuilding a missing interpreter-specific directory from cached
+  wheels without network access. When that fails, or the lock does not match
+  the declared requirements, the manifest's declared requirements are restored
+  on disk and in memory; a direct-URL name is never resolved on an index.
+- Refresh prepares missing offline requirements for already installed
+  integrations without a restart repair; failures raise a per-package repair
+  issue and retry on the next refresh.
 
 ### State and updates
 

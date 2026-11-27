@@ -35,6 +35,8 @@ from .const import (
     PACKAGE_PLUGIN,
     PLUGIN_DIRECTORY,
     PLUGIN_URL_PREFIX,
+    REQUIREMENTS_DIRECTORY,
+    REQUIREMENTS_ISSUE_PREFIX,
     RESTART_ISSUE_ID,
     SUBENTRY_TYPE_CREDENTIAL,
     UPDATE_INTERVAL,
@@ -47,6 +49,7 @@ from .exceptions import (
     PrivateInstallerError,
     ReleaseNotFoundError,
     RemovalNotConfirmedError,
+    RequirementsError,
     SelfRemovalError,
     StorageError,
     TargetCollisionError,
@@ -71,6 +74,16 @@ from .package_manifest import (
     validate_manifest_rules,
 )
 from .providers import ProviderClient, RepositoryMetadata, create_provider
+from .requirements import (
+    RequirementsLock,
+    manifest_requirements,
+    materialize,
+    prune,
+    read_lock,
+    rewrite_manifest,
+    run_command,
+    write_lock,
+)
 from .store import PackageStore
 from .transaction import DirectoryTransaction, acknowledge_recovery, recover_transactions
 from .urls import normalize_repository_path, parse_repository_url
@@ -94,6 +107,8 @@ class PrivateInstallerManager:
         self.state_directory = self.config_directory / ".storage" / DOMAIN
         self.work_directory = self.state_directory / "work"
         self.journal_directory = self.state_directory / "operations"
+        self.requirements_directory = self.state_directory / REQUIREMENTS_DIRECTORY
+        self.requirements_runner = run_command
         self.frontend = FrontendManager(hass, self.plugin_directory)
         self.credentials: dict[str, Credential] = {}
         self._listeners: set[Listener] = set()
@@ -139,6 +154,8 @@ class PrivateInstallerManager:
         self._unsub_interval = async_track_time_interval(
             self.hass, self._scheduled_refresh, UPDATE_INTERVAL
         )
+        # The initial refresh also prepares offline requirements for packages
+        # installed before this feature existed.
         self.hass.async_create_task(self.async_refresh(), "Private Installer initial refresh")
 
     async def async_unload(self) -> None:
@@ -427,6 +444,28 @@ class PrivateInstallerManager:
                 await self.hass.async_add_executor_job(
                     self._prepare_staging, resolved.source, staging, target, manifest
                 )
+                previous_lock: RequirementsLock | None = None
+                new_lock: RequirementsLock | None = None
+                if package_type == PACKAGE_INTEGRATION:
+                    self._progress(
+                        operation_id,
+                        package_id,
+                        operation,
+                        "requirements",
+                        60,
+                        "Preparing offline requirements",
+                    )
+                    previous_lock = await self.hass.async_add_executor_job(
+                        read_lock, self.requirements_directory, package_id
+                    )
+                    try:
+                        new_lock = await self.hass.async_add_executor_job(
+                            self._stage_requirements, package_id, staging
+                        )
+                    except BaseException:
+                        with suppress(OSError):
+                            await self.hass.async_add_executor_job(shutil.rmtree, staging)
+                        raise
                 resource_url = None
                 if package_type == PACKAGE_PLUGIN:
                     resource_url = (
@@ -487,6 +526,12 @@ class PrivateInstallerManager:
                         await self._await_io(self.hass.async_add_executor_job(swap_adoption))
                     else:
                         await self._await_io(self.hass.async_add_executor_job(transaction.swap))
+                    if package_type == PACKAGE_INTEGRATION:
+                        await self._await_io(
+                            self.hass.async_add_executor_job(
+                                write_lock, self.requirements_directory, package_id, new_lock
+                            )
+                        )
                     self._progress(
                         operation_id,
                         package_id,
@@ -508,6 +553,12 @@ class PrivateInstallerManager:
                     await self._await_io(
                         self.hass.async_add_executor_job(transaction.rollback, False)
                     )
+                    if package_type == PACKAGE_INTEGRATION:
+                        await self._await_io(
+                            self.hass.async_add_executor_job(
+                                write_lock, self.requirements_directory, package_id, previous_lock
+                            )
+                        )
                     if existing:
                         self.store.packages[package_id] = existing
                         if existing.package_type == PACKAGE_PLUGIN and existing.resource_url:
@@ -526,6 +577,14 @@ class PrivateInstallerManager:
                     raise
 
                 if package_type == PACKAGE_INTEGRATION:
+                    with suppress(OSError):
+                        await self.hass.async_add_executor_job(
+                            prune,
+                            self.requirements_directory,
+                            package_id,
+                            new_lock.key if new_lock else None,
+                        )
+                    self._clear_requirements_issue(package_id)
                     self._create_restart_issue()
 
                 self._progress(
@@ -687,6 +746,81 @@ class PrivateInstallerManager:
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(target / persistent, destination)
 
+    def _stage_requirements(self, package_id: str, staging: Path) -> RequirementsLock | None:
+        """Materialize staged manifest requirements and point the manifest at them."""
+        manifest_path = staging / "manifest.json"
+        lock = materialize(
+            self.requirements_directory,
+            package_id,
+            manifest_requirements(manifest_path),
+            utcnow_iso(),
+            self.requirements_runner,
+        )
+        rewrite_manifest(manifest_path, lock, package_id)
+        return lock
+
+    def _reconcile_package_requirements(self, record: PackageRecord) -> bool:
+        """Bring one installed integration's offline requirements up to date.
+
+        Covers integrations installed before offline requirements existed, and
+        a lock that was lost. Returns whether anything changed on disk.
+        """
+        manifest_path = self._target(record) / "manifest.json"
+        if not manifest_path.is_file():
+            return False
+        # Always the declared requirements, never the rewritten pins, so a lost
+        # lock is rebuilt from the original source rather than from an index.
+        requirements = manifest_requirements(manifest_path)
+        current = read_lock(self.requirements_directory, record.package_id)
+        lock = materialize(
+            self.requirements_directory,
+            record.package_id,
+            requirements,
+            utcnow_iso(),
+            self.requirements_runner,
+        )
+        if lock is None and current is None:
+            return rewrite_manifest(manifest_path, None)
+        changed = rewrite_manifest(manifest_path, lock, record.package_id)
+        write_lock(self.requirements_directory, record.package_id, lock)
+        prune(self.requirements_directory, record.package_id, lock.key if lock else None)
+        return changed or lock != current
+
+    async def async_reconcile_requirements(self) -> None:
+        """Prepare offline requirements for every managed integration.
+
+        Runs at startup and on every refresh. Failures leave installed files
+        untouched, raise a repair issue, and retry on the next refresh.
+        """
+        async with self._mutation_lock:
+            if any(self.journal_directory.glob("*.json")):
+                return
+            for record in list(self.store.packages.values()):
+                if record.package_type != PACKAGE_INTEGRATION or record.integration_domain == DOMAIN:
+                    continue
+                try:
+                    changed = await self.hass.async_add_executor_job(
+                        self._reconcile_package_requirements, record
+                    )
+                except RequirementsError as err:
+                    LOGGER.warning(
+                        "Offline requirements for %s are not ready: %s", record.display_name, err
+                    )
+                    self._create_requirements_issue(record, str(err))
+                    continue
+                except Exception:
+                    LOGGER.exception(
+                        "Unexpected offline requirements failure package_id=%s", record.package_id
+                    )
+                    self._create_requirements_issue(record, "Unexpected failure; see the log")
+                    continue
+                self._clear_requirements_issue(record.package_id)
+                if changed:
+                    LOGGER.info(
+                        "Prepared offline requirements for %s; they apply from the next start",
+                        record.display_name,
+                    )
+
     def _build_record(
         self,
         package_id: str,
@@ -795,6 +929,8 @@ class PrivateInstallerManager:
                 failed += 1
         await self.store.async_save(self.process_marker)
         self._notify("refreshed", package_id or "")
+        if package_id is None:
+            await self.async_reconcile_requirements()
         return {"refreshed": refreshed, "failed": failed}
 
     async def async_remove(self, package_id: str, *, confirm: bool = False) -> OperationResult:
@@ -860,6 +996,11 @@ class PrivateInstallerManager:
                 raise
             restart = record.package_type == PACKAGE_INTEGRATION
             if restart:
+                with suppress(OSError):
+                    await self.hass.async_add_executor_job(
+                        prune, self.requirements_directory, package_id, None
+                    )
+                self._clear_requirements_issue(package_id)
                 self._create_restart_issue()
             self._progress(operation_id, package_id, "remove", "complete", 100, "Package removed")
             self._notify("removed", package_id)
@@ -980,6 +1121,20 @@ class PrivateInstallerManager:
             translation_key="credential_missing",
             translation_placeholders={"base_url": base_url},
         )
+
+    def _create_requirements_issue(self, record: PackageRecord, error: str) -> None:
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            f"{REQUIREMENTS_ISSUE_PREFIX}{record.package_id}",
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="requirements_failed",
+            translation_placeholders={"name": record.display_name, "error": error},
+        )
+
+    def _clear_requirements_issue(self, package_id: str) -> None:
+        ir.async_delete_issue(self.hass, DOMAIN, f"{REQUIREMENTS_ISSUE_PREFIX}{package_id}")
 
     def _create_restart_issue(self) -> None:
         ir.async_create_issue(

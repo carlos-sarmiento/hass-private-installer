@@ -90,6 +90,10 @@
       "title": "Repository credential needs attention",
       "description": "Packages from {base_url} cannot be checked or updated until that domain is configured again. Installed files were preserved."
     },
+    "requirements_failed": {
+      "title": "Offline requirements for {name} are not ready",
+      "description": "Private Installer could not prepare the Python requirements of {name} for offline use: {error}. The integration still works while its requirements can be downloaded, but may fail to load if Home Assistant starts without network access. Private Installer retries every refresh."
+    },
     "restart_required": {
       "title": "Restart required for custom integration changes",
       "description": "Home Assistant must restart to finish applying installed, updated, channel-changed, or removed custom integrations. The Private Installer sidebar links back to this repair until the next Home Assistant process starts.",

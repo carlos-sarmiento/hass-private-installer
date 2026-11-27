@@ -123,6 +123,58 @@ Its existing self-management exception is limited to the exact
 `<config>/custom_components/private_installer` directory, which it may adopt
 during its first self-install.
 
+### Offline integration requirements
+
+Home Assistant installs `manifest.json` requirements into the container's own
+site-packages. Recreating the container (for example a Watchtower image
+update) discards them, and Home Assistant re-downloads a direct-URL
+requirement such as `name @ https://…/archive/v1.tar.gz` on every start. A
+start without network access then leaves the integration unloaded until the
+next restart.
+
+When it installs or updates an integration, Private Installer therefore also
+prepares every requirement that the running Home Assistant image does not
+already satisfy:
+
+1. `pip wheel` builds or downloads wheels for those requirements and their
+   dependencies, using Home Assistant's package constraints, into
+   `<config>/.storage/private_installer/requirements/<package-id>/<key>/wheels`.
+2. `uv pip install --offline --no-index` installs them from that directory into
+   `…/<key>/site/<python-tag>`.
+3. The installed `manifest.json` is rewritten: each direct-URL requirement
+   becomes the exact `name==version` that was built, `private_installer` is
+   added to `dependencies`, and the declared requirements are recorded under a
+   `private_installer` key.
+
+At startup, Private Installer appends each package's site directory to the end
+of `sys.path` before Home Assistant processes dependent integrations. Image
+packages always take precedence. Home Assistant then sees the pinned
+requirements as installed and makes no network request. If the Python version
+changes with a new image, the site directory is reinstalled from the cached
+wheels without network access.
+
+If a package's offline requirements cannot be used at startup (lock missing or
+stale, or the site directory cannot be rebuilt offline), its manifest gets its
+declared requirements back, on disk and in memory, before Home Assistant
+processes them. Home Assistant then installs them from their declared source,
+as it did before this feature. A name that came from a direct URL is never
+looked up on a package index, and rebuilds always start from the declared
+requirements.
+
+Requirements count as satisfied by the image only when Home Assistant core
+depends on that package; packages Home Assistant installed at runtime are not
+part of the image and are prepared like any other missing requirement. A failure
+to prepare requirements fails the install or update without changing files.
+Integrations installed before this feature, or whose lock is missing, are
+prepared on the next refresh (startup and every six hours); failures there leave
+the working install untouched and raise a repair issue until a later refresh
+succeeds. The prepared requirements apply from the next Home Assistant start.
+Removing a package deletes its requirements directory.
+
+A new requirement version is picked up when the integration itself changes:
+updating a package whose manifest names a new requirement version builds a new
+cache, and the old one is deleted after the update commits.
+
 ### Explicit adoption of an unmanaged integration
 
 Adoption is an administrator-only migration, not an install collision bypass.

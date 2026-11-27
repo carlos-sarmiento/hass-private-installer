@@ -2,6 +2,16 @@
 
 All notable project changes are documented here.
 
+## 2026.11.27
+
+- Prepare managed integrations' Python requirements for offline use: build
+  wheels and a persistent site directory at install and update, rewrite
+  direct-URL requirements to exact pins, and put the site directories on
+  `sys.path` before dependent integrations load. Integrations then load after
+  a container recreation or a start without network access.
+- Backfill offline requirements for existing integrations on refresh, with a
+  repair issue while preparation fails.
+
 ## 2026.11.01
 
 - Add separate administrator-confirmed adoption of unowned integrations with

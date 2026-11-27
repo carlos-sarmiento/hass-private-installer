@@ -115,6 +115,12 @@ class StorageError(PrivateInstallerError):
     code = "storage_failed"
 
 
+class RequirementsError(PrivateInstallerError):
+    """Integration Python requirements could not be prepared for offline use."""
+
+    code = "requirements_failed"
+
+
 class ResourceRegistrationError(PrivateInstallerError):
     """Lovelace resource operation failed."""
 
