@@ -275,6 +275,14 @@ class PrivateInstallerManager:
             is_update=True,
         )
 
+    def _journal_pending(self) -> bool:
+        """Return whether an interrupted transaction journal awaits recovery."""
+        return any(self.journal_directory.glob("*.json"))
+
+    async def _async_journal_pending(self) -> bool:
+        """Check the transaction journal without blocking the event loop."""
+        return await self.hass.async_add_executor_job(self._journal_pending)
+
     @staticmethod
     async def _await_io(work: Awaitable[Any]) -> Any:
         """Do not race executor/storage work against cancellation rollback."""
@@ -360,7 +368,7 @@ class PrivateInstallerManager:
         )
         operation_id = uuid.uuid4().hex
         async with self._mutation_lock:
-            if any(self.journal_directory.glob("*.json")):
+            if await self._async_journal_pending():
                 raise StorageError(
                     "Pending transaction recovery; reload Private Installer before another mutation"
                 )
@@ -793,7 +801,7 @@ class PrivateInstallerManager:
         untouched, raise a repair issue, and retry on the next refresh.
         """
         async with self._mutation_lock:
-            if any(self.journal_directory.glob("*.json")):
+            if await self._async_journal_pending():
                 return
             for record in list(self.store.packages.values()):
                 if record.package_type != PACKAGE_INTEGRATION or record.integration_domain == DOMAIN:
@@ -949,7 +957,7 @@ class PrivateInstallerManager:
             )
         operation_id = uuid.uuid4().hex
         async with self._mutation_lock:
-            if any(self.journal_directory.glob("*.json")):
+            if await self._async_journal_pending():
                 raise StorageError(
                     "Pending transaction recovery; reload Private Installer before another mutation"
                 )

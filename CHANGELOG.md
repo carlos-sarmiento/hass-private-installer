@@ -2,6 +2,12 @@
 
 All notable project changes are documented here.
 
+## 2026.11.27.1
+
+- Check for interrupted transaction journals in the executor instead of the
+  event loop. Home Assistant reported the directory scan as a blocking call on
+  every refresh, install, update, and removal.
+
 ## 2026.11.27
 
 - Prepare managed integrations' Python requirements for offline use: build

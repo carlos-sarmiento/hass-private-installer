@@ -467,3 +467,33 @@ def test_restart_state_only_clears_after_new_process(tmp_path: Path) -> None:
     assert record.status == "ready"
     assert installer.store.restart_required is False
     delete_issue.assert_called_once_with(installer.hass, DOMAIN, RESTART_ISSUE_ID)
+
+
+async def test_journal_scans_run_in_the_executor(tmp_path: Path) -> None:
+    """Home Assistant flags directory scans on the event loop as blocking calls."""
+    instance = manager(tmp_path)
+    in_executor = False
+    scans: list[bool] = []
+    run_inline = instance.hass.async_add_executor_job
+
+    async def executor_job(target: Any, *args: Any) -> Any:
+        nonlocal in_executor
+        in_executor = True
+        try:
+            return await run_inline(target, *args)
+        finally:
+            in_executor = False
+
+    original_glob = Path.glob
+
+    def tracking_glob(self: Path, pattern: str, *args: Any, **kwargs: Any) -> Any:
+        if self == instance.journal_directory:
+            scans.append(in_executor)
+        return original_glob(self, pattern, *args, **kwargs)
+
+    instance.hass.async_add_executor_job = executor_job  # type: ignore[method-assign]
+    with patch.object(Path, "glob", tracking_glob):
+        await instance.async_reconcile_requirements()
+        assert await instance._async_journal_pending() is False
+
+    assert scans == [True, True]
