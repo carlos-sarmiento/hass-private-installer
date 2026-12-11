@@ -2,6 +2,6 @@
   "name": "Private Installer",
   "zip_release": true,
   "hide_default_branch": true,
-  "homeassistant": "2026.8.0",
+  "homeassistant": "2026.10.0",
   "filename": "private_installer.zip"
 }

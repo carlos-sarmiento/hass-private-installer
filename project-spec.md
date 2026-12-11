@@ -21,7 +21,7 @@ manual Home Assistant update entity.
 | Area                  | Decision                                                            |
 | --------------------- | ------------------------------------------------------------------- |
 | Integration domain    | `private_installer`                                                 |
-| Home Assistant target | Latest 2026.8 patch release only                                    |
+| Home Assistant target | 2026.10 or later; tests pin the newest test-harness release         |
 | Providers             | GitHub.com and arbitrary Forgejo HTTPS base URLs                    |
 | Credentials           | Required token per configured base URL                              |
 | Configuration         | Singleton controller entry plus credential subentries               |

@@ -13,7 +13,7 @@ operations as the services.
 
 | Component      | Supported value                  |
 | -------------- | -------------------------------- |
-| Home Assistant | 2026.8.x                         |
+| Home Assistant | 2026.10 or later                 |
 | Providers      | GitHub and Forgejo               |
 | Transport      | Verified HTTPS                   |
 | Package types  | `integration` and `plugin`       |
