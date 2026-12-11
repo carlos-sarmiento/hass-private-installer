@@ -17,6 +17,10 @@ dev = [
 homeassistant = [
   "homeassistant==2026.8.3",
   "pytest-homeassistant-custom-component>=0.13.270",
+  # orjson has unpatched heap overflows (CVE-2026-120506, CVE-2026-120505); the
+  # meteorjson-orjson shim serves every "import orjson" (Home Assistant's included)
+  # from meteorjson, and [tool.uv] keeps upstream orjson out of the environment.
+  "meteorjson[orjson]>=3.13.0",
 ]
 
 [tool.pytest.ini_options]
@@ -46,3 +50,6 @@ ignore = [
 [tool.coverage.run]
 branch = true
 source = ["custom_components/private_installer"]
+
+[tool.uv]
+exclude-dependencies = ["orjson"]
