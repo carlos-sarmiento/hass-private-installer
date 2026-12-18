@@ -2,7 +2,7 @@
   "name": "private-installer-frontend",
   "version": "2026.11.27-1",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {
     "build": "vite build",

@@ -2,6 +2,9 @@
 name = "hass-private-installer"
 version = "2026.11.27.1"
 description = "Install private Home Assistant integrations and frontend plugins from GitHub and Forgejo"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Carlos G. Sarmiento", email = "carlos@sarmiento.io" }]
 requires-python = ">=3.14.2"
 dependencies = [
   "aiohttp>=3.14.4",

@@ -26,15 +26,35 @@ and package discovery are not supported.
 
 ## Install Private Installer
 
-1. Download `private_installer.zip` from the
-   [latest release](https://github.com/carlos-sarmiento/hass-private-installer/releases/latest).
-2. Create `<config>/custom_components/private_installer` in the Home Assistant
+Installing takes a release ZIP, a Home Assistant restart, and one provider
+credential.
+
+### Get the release ZIP
+
+Download `private_installer.zip` from the
+[latest release](https://github.com/carlos-sarmiento/hass-private-installer/releases/latest),
+or build it from source. Building needs Git, Python 3, and Node.js 22 or later
+with npm.
+
+```bash
+git clone https://github.com/carlos-sarmiento/hass-private-installer.git
+cd hass-private-installer
+npm ci
+npm run build
+python3 scripts/build_release.py
+```
+
+The build writes `private_installer.zip` to the repository root.
+
+### Install it in Home Assistant
+
+1. Create `<config>/custom_components/private_installer` in the Home Assistant
    configuration directory.
-3. Extract the ZIP contents directly into that directory. `manifest.json`
+2. Extract the ZIP contents directly into that directory. `manifest.json`
    should be at
    `<config>/custom_components/private_installer/manifest.json`.
-4. Restart Home Assistant.
-5. Open **Settings → Devices & services → Add integration**, search for
+3. Restart Home Assistant.
+4. Open **Settings → Devices & services → Add integration**, search for
    **Private Installer**, and add the first provider credential.
 
 Add more provider domains from the Private Installer integration's
@@ -58,11 +78,11 @@ Repository access is verified on first install or refresh; a repository access
 failure means the token's repository selection, permission, or owning account
 access must be corrected.
 
-To let Private Installer manage its own updates, install its canonical HTTPS
-repository URL as an `integration` package after configuring the corresponding
-Forgejo credential. It safely adopts the existing manually installed
-`<config>/custom_components/private_installer` directory and then exposes its
-future releases through its update entity.
+To let Private Installer manage its own updates, install
+`https://github.com/carlos-sarmiento/hass-private-installer` as an
+`integration` package after configuring a GitHub credential. It safely adopts
+the existing manually installed `<config>/custom_components/private_installer`
+directory and then exposes its future releases through its update entity.
 
 ## Install a package
 
@@ -331,7 +351,15 @@ frontend tests and build, the release ZIP, and Markdown formatting.
 The project uses calendar versions. Python and Home Assistant metadata use
 `YYYY.MM.DD[.N]`; npm uses `YYYY.M.D[-N]`; release tags use `vYYYY.MM.DD[.N]`.
 
+## Security
+
+Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+
 ## License
 
-This repository is unlicensed. No permission is granted to copy, modify, or
-redistribute it unless the copyright holder provides permission.
+Copyright (C) 2026 Carlos G. Sarmiento.
+
+Private Installer is free software: you can redistribute it and/or modify it
+under the terms of the GNU Affero General Public License as published by the
+Free Software Foundation, either version 3 of the License, or (at your option)
+any later version. See [LICENSE](LICENSE) for the full text.

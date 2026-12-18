@@ -33,7 +33,7 @@ manual Home Assistant update entity.
 | Integration reload    | Fixable repair followed by Home Assistant process restart           |
 | Plugin reload         | Versioned Lovelace resource URL                                     |
 | Coexistence           | HACS allowed; unmanaged target collision fails except self-adoption |
-| Distribution          | Standalone ZIP attached to calendar-version Forgejo releases        |
+| Distribution          | Standalone ZIP attached to calendar-version GitHub releases         |
 
 ## Functional requirements
 
@@ -180,9 +180,10 @@ Stored target paths are checked again before removal or update.
   release tag is `v2026.08.25`.
 - CI installs locked Python and npm dependencies, runs all checks, builds the
   frontend, and builds the release archive.
-- A version-file change on `main` or `master` creates a Forgejo release only
-  when that tag does not already exist.
+- Releases are published on GitHub with the calendar-version tag printed by
+  `scripts/check_versions.py --tag`.
 - The release ZIP contains the integration at archive root and includes the
   compiled sidebar bundle. It excludes tests, source maps, caches, development
   dependencies, and credentials.
-- No license file is distributed; npm metadata is `UNLICENSED`.
+- The project is licensed under AGPL-3.0-or-later; the release ZIP is built
+  from the licensed source tree.

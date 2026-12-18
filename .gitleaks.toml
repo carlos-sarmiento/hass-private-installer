@@ -1,0 +1,6 @@
+# Secret scanning configuration for gitleaks.
+# No path is allowlisted: the test suite uses only obvious placeholder tokens,
+# and a full scan of the tree and history finds nothing.
+
+[extend]
+useDefault = true
