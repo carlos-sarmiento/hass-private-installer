@@ -215,3 +215,36 @@ async def test_redirect_limit() -> None:
 
     with pytest.raises(DownloadError, match="redirect"):
         await client.download("https://api.github.com/start")
+
+
+async def test_https_to_http_redirect_is_refused() -> None:
+    """Never follow a redirect that downgrades to plain HTTP."""
+    session = FakeSession(
+        FakeResponse(status=302, headers={"Location": "http://codeload.github.com/archive.zip"}),
+        FakeResponse(chunks=(b"zip",)),
+    )
+    client = ProviderClient(session, credential())  # type: ignore[arg-type]
+
+    with pytest.raises(DownloadError, match="non-HTTPS"):
+        await client.download_source(repository(), "v1")
+
+    assert len(session.requests) == 1
+
+
+async def test_repository_segments_are_quoted() -> None:
+    """Quote owner and repository names that reach API paths from storage."""
+    session = FakeSession(FakeResponse(payload={"private": True, "default_branch": "main"}))
+    client = ProviderClient(session, credential("forgejo"))  # type: ignore[arg-type]
+    ref = RepositoryRef(
+        provider="forgejo",
+        base_url="https://git.example.test",
+        owner="own/er",
+        repository="pro?ject#x",
+        repository_url="https://git.example.test/own/er/project",
+    )
+
+    await client.repository(ref)
+
+    assert session.requests[0][0] == (
+        "https://git.example.test/api/v1/repos/own%2Fer/pro%3Fject%23x"
+    )

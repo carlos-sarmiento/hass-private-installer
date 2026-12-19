@@ -35,6 +35,11 @@ class RepositoryMetadata:
     html_url: str
 
 
+def repository_path(ref: RepositoryRef) -> str:
+    """Return the quoted owner/repository API path segments."""
+    return f"{quote(ref.owner, safe='')}/{quote(ref.repository, safe='')}"
+
+
 class ProviderClient:
     """Provider-neutral authenticated REST client."""
 
@@ -88,7 +93,10 @@ class ProviderClient:
                         response.release()
                         if not location:
                             raise DownloadError("Provider returned a redirect without Location")
-                        current = urljoin(str(response.url), location)
+                        target = urljoin(str(response.url), location)
+                        if urlsplit(target).scheme.lower() != "https":
+                            raise DownloadError("Provider redirected to a non-HTTPS URL")
+                        current = target
                         continue
                     if response.status in accepted:
                         return response
@@ -156,7 +164,7 @@ class ProviderClient:
 
     async def repository(self, ref: RepositoryRef) -> RepositoryMetadata:
         """Fetch repository metadata."""
-        payload = await self._json(f"{self.api_base}/repos/{ref.full_name}")
+        payload = await self._json(f"{self.api_base}/repos/{repository_path(ref)}")
         return RepositoryMetadata(
             private=bool(payload.get("private", True)),
             default_branch=str(payload.get("default_branch") or ""),
@@ -167,7 +175,7 @@ class ProviderClient:
         """Resolve latest stable release or exact main/master head."""
         if channel == "release":
             try:
-                release = await self._json(f"{self.api_base}/repos/{ref.full_name}/releases/latest")
+                release = await self._json(f"{self.api_base}/repos/{repository_path(ref)}/releases/latest")
             except RepositoryNotFoundError as err:
                 raise ReleaseNotFoundError("Repository has no stable release") from err
             if bool(release.get("draft")) or bool(release.get("prerelease")):
@@ -186,7 +194,7 @@ class ProviderClient:
             )
 
         try:
-            branch = await self._json(f"{self.api_base}/repos/{ref.full_name}/branches/{quote(channel, safe='')}")
+            branch = await self._json(f"{self.api_base}/repos/{repository_path(ref)}/branches/{quote(channel, safe='')}")
         except RepositoryNotFoundError as err:
             raise BranchNotFoundError(f"Branch {channel} does not exist") from err
         commit = branch.get("commit")
@@ -208,7 +216,7 @@ class ProviderClient:
 
     async def get_file(self, ref: RepositoryRef, path: str, version_ref: str) -> bytes | None:
         """Fetch one repository file, returning None when absent."""
-        endpoint = f"{self.api_base}/repos/{ref.full_name}/contents/{quote(path, safe='/')}?ref={quote(version_ref, safe='')}"
+        endpoint = f"{self.api_base}/repos/{repository_path(ref)}/contents/{quote(path, safe='/')}?ref={quote(version_ref, safe='')}"
         try:
             payload = await self._json(endpoint)
         except RepositoryNotFoundError:
@@ -225,9 +233,9 @@ class ProviderClient:
         """Download a source ZIP for a tag or branch."""
         encoded_ref = quote(version_ref, safe="")
         if self.credential.provider == PROVIDER_GITHUB:
-            url = f"{self.api_base}/repos/{ref.full_name}/zipball/{encoded_ref}"
+            url = f"{self.api_base}/repos/{repository_path(ref)}/zipball/{encoded_ref}"
         else:
-            url = f"{self.api_base}/repos/{ref.full_name}/archive/{encoded_ref}.zip"
+            url = f"{self.api_base}/repos/{repository_path(ref)}/archive/{encoded_ref}.zip"
         return await self.download(url)
 
     async def download_asset(self, asset: dict[str, Any]) -> bytes:

@@ -26,6 +26,7 @@ import importlib.metadata
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -62,6 +63,25 @@ def python_tag() -> str:
     return f"cp{sys.version_info.major}{sys.version_info.minor}"
 
 
+MAX_ERROR_DETAIL_LENGTH = 300
+_URL_USERINFO = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]+@")
+_SECRET_QUERY = re.compile(
+    r"(?P<name>[?&;][^=&\s]*(?:token|key|secret|password|passwd|auth|sig|signature|credential)"
+    r"[^=&\s]*=)[^&\s]+",
+    re.IGNORECASE,
+)
+_TOKEN_LITERAL = re.compile(
+    r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,})"
+)
+
+
+def sanitize_tool_output(text: str) -> str:
+    """Redact URL credentials and token-like values from package tool output."""
+    text = _URL_USERINFO.sub(r"\g<scheme>***@", text)
+    text = _SECRET_QUERY.sub(r"\g<name>***", text)
+    return _TOKEN_LITERAL.sub("***", text)
+
+
 def run_command(args: Sequence[str]) -> None:
     """Run a package tool and raise with its trimmed stderr on failure."""
     try:
@@ -75,8 +95,23 @@ def run_command(args: Sequence[str]) -> None:
     except (OSError, subprocess.TimeoutExpired) as err:
         raise RequirementsError(f"{args[2] if len(args) > 2 else args[0]} failed: {err}") from err
     if completed.returncode != 0:
-        detail = completed.stderr.decode("utf-8", "replace").strip().splitlines()
-        message = detail[-1] if detail else f"exit status {completed.returncode}"
+        detail = [
+            line
+            for line in sanitize_tool_output(
+                completed.stderr.decode("utf-8", "replace")
+            ).strip().splitlines()
+            if line.strip()
+        ]
+        if detail:
+            LOGGER.warning(
+                "%s exited with status %s:\n%s",
+                args[2] if len(args) > 2 else args[0],
+                completed.returncode,
+                "\n".join(detail[-20:]),
+            )
+        message = detail[-1].strip() if detail else f"exit status {completed.returncode}"
+        if len(message) > MAX_ERROR_DETAIL_LENGTH:
+            message = f"{message[: MAX_ERROR_DETAIL_LENGTH - 3]}..."
         raise RequirementsError(f"Requirement installation failed: {message}")
 
 

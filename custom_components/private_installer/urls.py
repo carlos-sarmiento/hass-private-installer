@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from .const import PROVIDER_FORGEJO, PROVIDER_GITHUB
 from .exceptions import InvalidURLError
 from .models import Credential, RepositoryRef
+
+# GitHub and Forgejo owner and repository names are ASCII letters, digits, ".",
+# "_" and "-". Anything else is rejected before it can reach an API path.
+_NAME_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,100}")
+
+
+def is_valid_repository_name(value: str) -> bool:
+    """Return whether a decoded owner or repository name is safe to use."""
+    return value not in {".", ".."} and _NAME_PATTERN.fullmatch(value) is not None
 
 
 def normalize_base_url(provider: str, value: str) -> str:
@@ -67,6 +77,7 @@ def parse_repository_url(value: str, credentials: list[Credential]) -> tuple[Rep
     netloc = f"{host}:{parsed.port}" if parsed.port else host
     origin = urlunsplit(("https", netloc, "", "", ""))
 
+    unsafe_name = False
     for credential in credentials:
         base = urlsplit(credential.base_url)
         base_origin = urlunsplit((base.scheme, base.netloc, "", "", ""))
@@ -83,7 +94,8 @@ def parse_repository_url(value: str, credentials: list[Credential]) -> tuple[Rep
         owner, repository = parts
         if repository.endswith(".git"):
             repository = repository[:-4]
-        if not owner or not repository or "/" in owner or "/" in repository:
+        if not is_valid_repository_name(owner) or not is_valid_repository_name(repository):
+            unsafe_name = True
             continue
         canonical = f"{credential.base_url}/{owner}/{repository}"
         ref = RepositoryRef(
@@ -95,4 +107,6 @@ def parse_repository_url(value: str, credentials: list[Credential]) -> tuple[Rep
         )
         return ref, replace(credential)
 
+    if unsafe_name:
+        raise InvalidURLError("Repository owner or name contains unsupported characters")
     raise InvalidURLError("Repository URL does not match a configured domain")

@@ -124,6 +124,44 @@ def test_image_satisfies_ignores_private_installer_site_directories(tmp_path: Pa
         sys.path.remove(str(site))
 
 
+def test_tool_failure_redacts_credentials_and_truncates(caplog: pytest.LogCaptureFixture) -> None:
+    """Package tool stderr cannot leak credentials into the repair issue."""
+    stderr = (
+        "Collecting demo-model\n"
+        "ERROR: Could not fetch https://deploy:"
+        + "hunter2secret"
+        + "@git.example/owner/demo.tar.gz"
+        "?token=abc123&x=1 ghp_" + "a" * 36 + " " + "x" * 400 + "\n"
+    ).encode()
+    completed = MagicMock(returncode=1, stderr=stderr)
+    with (
+        patch.object(req.subprocess, "run", return_value=completed),
+        pytest.raises(RequirementsError) as raised,
+    ):
+        req.run_command([sys.executable, "-m", "pip", "wheel", "demo"])
+
+    message = str(raised.value)
+    assert message.startswith("Requirement installation failed: ERROR: Could not fetch")
+    assert "hunter2secret" not in message
+    assert "abc123" not in message
+    assert "ghp_" not in message
+    assert "https://***@git.example" in message
+    assert len(message) <= len("Requirement installation failed: ") + req.MAX_ERROR_DETAIL_LENGTH
+    assert message.endswith("...")
+    assert "hunter2secret" not in caplog.text
+    assert "Collecting demo-model" in caplog.text
+
+
+def test_tool_failure_without_stderr_reports_exit_status() -> None:
+    """A silent failing tool still gives a stable message."""
+    completed = MagicMock(returncode=3, stderr=b"\n  \n")
+    with (
+        patch.object(req.subprocess, "run", return_value=completed),
+        pytest.raises(RequirementsError, match="exit status 3"),
+    ):
+        req.run_command([sys.executable, "-m", "pip", "wheel", "demo"])
+
+
 def test_invalid_requirement_is_a_public_error() -> None:
     """Bad manifest requirements fail with the stable requirements code."""
     with pytest.raises(RequirementsError):

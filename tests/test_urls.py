@@ -10,6 +10,8 @@ from custom_components.private_installer.urls import (
     parse_repository_url,
 )
 
+GIT_BASE = "https://git.example/git"
+
 
 def credential(base_url: str = "https://forge.example/forge") -> Credential:
     return Credential(
@@ -60,6 +62,30 @@ def test_parse_github_requires_github_credential() -> None:
     ref, _ = parse_repository_url("https://github.com/owner/repository", [github])
     assert ref.provider == "github"
     assert ref.full_name == "owner/repository"
+
+
+@pytest.mark.parametrize(
+    "url",
+    (
+        "https://git.example/git/own%2Fer/thing",
+        "https://git.example/git/owner/th%3Fing",
+        "https://git.example/git/owner/th%23ing",
+        "https://git.example/git/ow%20ner/thing",
+        "https://git.example/git/owner/th%00ing",
+        "https://git.example/git/own%C3%A9r/thing",
+        "https://git.example/git/owner/.git",
+    ),
+)
+def test_reject_unsafe_owner_or_repository(url: str) -> None:
+    with pytest.raises(InvalidURLError, match="unsupported characters"):
+        parse_repository_url(url, [credential(GIT_BASE)])
+
+
+def test_accept_dotted_underscored_names() -> None:
+    ref, _ = parse_repository_url(
+        "https://git.example/git/my.org_1/hass-thing.v2", [credential(GIT_BASE)]
+    )
+    assert ref.full_name == "my.org_1/hass-thing.v2"
 
 
 @pytest.mark.parametrize("path", ("/absolute", "../escape", "a//b", "a\\b", "a/%2e%2e/b"))
