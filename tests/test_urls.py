@@ -13,7 +13,7 @@ from custom_components.private_installer.urls import (
 GIT_BASE = "https://git.example/git"
 
 
-def credential(base_url: str = "https://forge.example/forge") -> Credential:
+def credential(base_url: str = "https://git.example/git") -> Credential:
     return Credential(
         subentry_id="one",
         provider="forgejo",
@@ -24,18 +24,18 @@ def credential(base_url: str = "https://forge.example/forge") -> Credential:
 
 def test_normalize_forgejo_base_with_prefix_and_port() -> None:
     assert (
-        normalize_base_url("forgejo", "https://Forge.Example:8443/forge/")
-        == "https://forge.example:8443/forge"
+        normalize_base_url("forgejo", "https://Git.Example:8443/git/")
+        == "https://git.example:8443/git"
     )
 
 
 @pytest.mark.parametrize(
     "value",
     (
-        "http://forge.example",
-        "https://user@forge.example",
-        "https://forge.example?token=nope",
-        "https://forge.example/#fragment",
+        "http://git.example",
+        "https://user@git.example",
+        "https://git.example?token=nope",
+        "https://git.example/#fragment",
     ),
 )
 def test_reject_unsafe_forgejo_base(value: str) -> None:
@@ -45,10 +45,10 @@ def test_reject_unsafe_forgejo_base(value: str) -> None:
 
 def test_parse_repository_under_forgejo_prefix() -> None:
     ref, selected = parse_repository_url(
-        "https://forge.example/forge/Owner/thing.git/", [credential()]
+        "https://git.example/git/Owner/thing.git/", [credential()]
     )
     assert ref.full_name == "Owner/thing"
-    assert ref.repository_url == "https://forge.example/forge/Owner/thing"
+    assert ref.repository_url == "https://git.example/git/Owner/thing"
     assert selected.token == "redacted"
 
 

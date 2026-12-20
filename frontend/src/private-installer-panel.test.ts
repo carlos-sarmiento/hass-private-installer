@@ -18,7 +18,7 @@ const state: InstallerState = {
     {
       domain_id: "forgejo",
       provider: "forgejo",
-      base_url: "https://forge.example",
+      base_url: "https://git.example",
       status: "ready",
       installed_count: 1,
     },
@@ -28,8 +28,8 @@ const state: InstallerState = {
       package_id: "one",
       display_name: "Signal Card",
       provider: "forgejo",
-      base_url: "https://forge.example",
-      repository_url: "https://forge.example/owner/signal-card",
+      base_url: "https://git.example",
+      repository_url: "https://git.example/owner/signal-card",
       repository_path: "",
       package_type: "plugin",
       integration_domain: null,
@@ -161,7 +161,7 @@ describe("private-installer-panel", () => {
     const hass = fakeHass();
     const panel = await renderPanel(hass);
     expect(panel.shadowRoot?.textContent).toContain("Signal Card");
-    expect(panel.shadowRoot?.textContent).toContain("https://forge.example");
+    expect(panel.shadowRoot?.textContent).toContain("https://git.example");
     expect(panel.shadowRoot?.textContent).toContain("Update available");
     expect(panel.shadowRoot?.textContent).toContain("Package IDone");
     expect(panel.shadowRoot?.textContent).toContain(
@@ -180,7 +180,7 @@ describe("private-installer-panel", () => {
     const input = panel.shadowRoot?.querySelector<HTMLInputElement>('input[type="url"]');
     const form = panel.shadowRoot?.querySelector<HTMLFormElement>("form");
     const type = form?.querySelector<HTMLSelectElement>("select");
-    input!.value = "https://forge.example/owner/new-card";
+    input!.value = "https://git.example/owner/new-card";
     input!.dispatchEvent(new Event("input"));
     type!.value = "plugin";
     type!.dispatchEvent(new Event("change"));
@@ -189,7 +189,7 @@ describe("private-installer-panel", () => {
 
     expect(hass.callWS).toHaveBeenCalledWith({
       type: "private_installer/install",
-      repository_url: "https://forge.example/owner/new-card",
+      repository_url: "https://git.example/owner/new-card",
       repository_path: "",
       package_type: "plugin",
       channel: "release",
@@ -329,7 +329,7 @@ describe("private-installer-panel", () => {
     const form = adoptionForm(panel);
     const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     expect(submit.disabled).toBe(true);
-    await fillAdoption(panel, { url: "https://forge.example/owner/signal-card" });
+    await fillAdoption(panel, { url: "https://git.example/owner/signal-card" });
     expect(submit.disabled).toBe(true);
     await fillAdoption(panel, { domain: "signal_card" });
     expect(submit.disabled).toBe(true);
@@ -341,7 +341,7 @@ describe("private-installer-panel", () => {
     const hass = fakeHass();
     const panel = await renderPanel(hass);
     await fillAdoption(panel, {
-      url: "https://forge.example/owner/signal-card",
+      url: "https://git.example/owner/signal-card",
       domain: "signal_card",
     });
     adoptionForm(panel).dispatchEvent(new SubmitEvent("submit", { cancelable: true }));
@@ -357,7 +357,7 @@ describe("private-installer-panel", () => {
     const hass = fakeHass();
     const panel = await renderPanel(hass);
     await fillAdoption(panel, {
-      url: "https://forge.example/owner/signal-card",
+      url: "https://git.example/owner/signal-card",
       channel: "main",
       domain: "signal_card",
       confirm: true,
@@ -366,7 +366,7 @@ describe("private-installer-panel", () => {
     await settle(panel);
     expect(hass.callWS).toHaveBeenCalledWith({
       type: "private_installer/adopt",
-      repository_url: "https://forge.example/owner/signal-card",
+      repository_url: "https://git.example/owner/signal-card",
       package_type: "integration",
       channel: "main",
       repository_path: "",
@@ -379,7 +379,7 @@ describe("private-installer-panel", () => {
     const hass = fakeHass(state, { "private_installer/adopt": adoptResult });
     const panel = await renderPanel(hass);
     await fillAdoption(panel, {
-      url: "https://forge.example/owner/signal-card",
+      url: "https://git.example/owner/signal-card",
       domain: "signal_card",
       confirm: true,
     });
@@ -422,7 +422,7 @@ describe("private-installer-panel", () => {
     };
     const panel = await renderPanel(hass);
     await fillAdoption(panel, {
-      url: "https://forge.example/owner/signal-card",
+      url: "https://git.example/owner/signal-card",
       domain: "signal_card",
       confirm: true,
     });

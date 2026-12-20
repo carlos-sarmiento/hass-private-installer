@@ -257,7 +257,7 @@ export class PrivateInstallerPanel extends LitElement {
         <ha-card class="section-card install-card">
           <div class="card-header"><h2>Install package</h2><p>Add a package from a repository covered by a configured credential.</p></div>
           <form @submit=${this.install} aria-label="Install package">
-            <label class="repository-field"><span>Repository URL</span><input required type="url" autocomplete="url" placeholder="https://forge.example/owner/repository" .value=${this.repositoryUrl} @input=${(event: InputEvent) => (this.repositoryUrl = (event.target as HTMLInputElement).value)} /></label>
+            <label class="repository-field"><span>Repository URL</span><input required type="url" autocomplete="url" placeholder="https://git.example/owner/repository" .value=${this.repositoryUrl} @input=${(event: InputEvent) => (this.repositoryUrl = (event.target as HTMLInputElement).value)} /></label>
             <label><span>Package type</span><select .value=${this.packageType} @change=${(event: Event) => (this.packageType = (event.target as HTMLSelectElement).value as PackageType)}><option value="integration">Integration</option><option value="plugin">Frontend plugin</option></select></label>
             <label><span>Channel</span><select .value=${this.channel} @change=${(event: Event) => (this.channel = (event.target as HTMLSelectElement).value as Channel)}><option value="release">Latest release</option><option value="main">main</option><option value="master">master</option></select></label>
             <label><span>Repository subpath <small>Optional</small></span><input placeholder="packages/my-card" .value=${this.repositoryPath} @input=${(event: InputEvent) => (this.repositoryPath = (event.target as HTMLInputElement).value)} /></label>
@@ -313,7 +313,7 @@ export class PrivateInstallerPanel extends LitElement {
         </ul>
       </div>
       <form @submit=${this.adopt} aria-label="Adopt integration">
-        <label class="repository-field"><span>Repository URL</span><input required type="url" autocomplete="url" placeholder="https://forge.example/owner/repository" .value=${this.adoptRepositoryUrl} @input=${(event: InputEvent) => (this.adoptRepositoryUrl = (event.target as HTMLInputElement).value)} /></label>
+        <label class="repository-field"><span>Repository URL</span><input required type="url" autocomplete="url" placeholder="https://git.example/owner/repository" .value=${this.adoptRepositoryUrl} @input=${(event: InputEvent) => (this.adoptRepositoryUrl = (event.target as HTMLInputElement).value)} /></label>
         <label><span>Channel</span><select .value=${this.adoptChannel} @change=${(event: Event) => (this.adoptChannel = (event.target as HTMLSelectElement).value as Channel)}><option value="release">Latest release</option><option value="main">main</option><option value="master">master</option></select></label>
         <label><span>Existing domain</span><input required pattern="[a-z0-9_]+" placeholder="my_integration" .value=${this.adoptDomain} @input=${(event: InputEvent) => (this.adoptDomain = (event.target as HTMLInputElement).value)} /></label>
         <label><span>Repository subpath <small>Optional</small></span><input placeholder="packages/my-card" .value=${this.adoptRepositoryPath} @input=${(event: InputEvent) => (this.adoptRepositoryPath = (event.target as HTMLInputElement).value)} /></label>

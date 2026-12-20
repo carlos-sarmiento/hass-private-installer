@@ -50,7 +50,7 @@ async def test_initial_flow_creates_controller_and_credential(
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {
-                "base_url": "https://forge.example/",
+                "base_url": "https://git.example/",
                 "token": "test-token",
             },
         )
@@ -60,7 +60,7 @@ async def test_initial_flow_creates_controller_and_credential(
     assert entry.unique_id == DOMAIN
     assert len(entry.subentries) == 1
     subentry = next(iter(entry.subentries.values()))
-    assert subentry.unique_id == "https://forge.example"
+    assert subentry.unique_id == "https://git.example"
     assert subentry.data["token"] == "test-token"
 
 
@@ -101,7 +101,7 @@ async def test_add_and_reconfigure_credential_mask_tokens(
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {
-                "base_url": "https://forge.example",
+                "base_url": "https://git.example",
                 "token": "original-token",
             },
         )
